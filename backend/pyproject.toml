@@ -1,0 +1,33 @@
+[project]
+name = "agent"
+version = "0.0.1"
+description = "LangGraph agent backend for the interactive voice tutor."
+requires-python = ">=3.11"
+dependencies = [
+  "azure-cognitiveservices-speech",
+  "langchain",
+  "langchain-openai",
+  "langgraph",
+  "python-dotenv",
+]
+
+[dependency-groups]
+dev = [
+  "anyio",
+  "langgraph-cli[inmem]",
+  # Smart App Control blocks the unsigned grpcio 1.85.4 DLL; 1.85.0 is allowed.
+  "grpcio==1.85.0; sys_platform == 'win32'",
+  "pytest",
+  "ruff",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+lint.select = ["E", "F", "I", "UP"]
+lint.ignore = ["E501"]
