@@ -3,6 +3,8 @@
 Client -> server
   binary frames                     16 kHz mono PCM16 microphone audio
   {"type": "user.text", "text"}     typed fallback for a student turn
+  {"type": "canvas.update", "item_id", "response"}   student's structured canvas work
+  {"type": "canvas.submit", "item_id", "title"}      ask the tutor to look at an item
   {"type": "session.stop"}          end the session
 
 Server -> client
@@ -13,6 +15,9 @@ Server -> client
   {"type": "tutor.audio", "turn_id", "audio"}        base64 24 kHz mono PCM16
   {"type": "tutor.done", "turn_id"}
   {"type": "tutor.interrupted", "turn_id"}           stop playback for this turn
+  {"type": "canvas.upsert", "turn_id", "item"}       add or replace a canvas item
+  {"type": "canvas.feedback", "turn_id", "item_id", "feedback"}
+  {"type": "canvas.remove", "turn_id", "item_id"}
   {"type": "error", "message"}
 """
 
@@ -46,6 +51,8 @@ class VoiceSession:
         self._thread_id = ""
         self._turn: asyncio.Task[None] | None = None
         self._turn_id = 0
+        # Canvas responses changed since the last turn; sent with the next turn.
+        self._pending_responses: dict[str, dict[str, Any]] = {}
 
     async def run(self) -> None:
         await self._ws.accept()
@@ -90,10 +97,16 @@ class VoiceSession:
                 recognizer.write(message["bytes"])
             elif message.get("text"):
                 payload = json.loads(message["text"])
-                if payload.get("type") == "session.stop":
+                kind = payload.get("type")
+                if kind == "session.stop":
                     return
-                if payload.get("type") == "user.text" and payload.get("text", "").strip():
+                if kind == "user.text" and payload.get("text", "").strip():
                     await self._student_turn(payload["text"].strip())
+                elif kind == "canvas.update" and payload.get("item_id"):
+                    self._pending_responses[payload["item_id"]] = payload.get("response") or {}
+                elif kind == "canvas.submit" and payload.get("item_id"):
+                    title = payload.get("title") or "my work"
+                    await self._student_turn(f"I've finished '{title}' on the canvas. Can you check it?")
 
     async def _consume_stt_events(self) -> None:
         while True:
@@ -114,11 +127,15 @@ class VoiceSession:
         self._turn = asyncio.create_task(self._tutor_turn(self._turn_id, text))
 
     async def _tutor_turn(self, turn_id: int, text: str) -> None:
+        responses, self._pending_responses = self._pending_responses, {}
         synthesizer = Synthesizer(self._tts_config)
         try:
-            async for sentence in self._agent.stream_reply(self._thread_id, text):
-                await self._send({"type": "tutor.text", "turn_id": turn_id, "text": sentence})
-                audio = await asyncio.to_thread(synthesizer.synthesize, sentence)
+            async for kind, data in self._agent.stream_reply(self._thread_id, text, responses):
+                if kind == "canvas":
+                    await self._send({**data, "turn_id": turn_id})
+                    continue
+                await self._send({"type": "tutor.text", "turn_id": turn_id, "text": data})
+                audio = await asyncio.to_thread(synthesizer.synthesize, data)
                 await self._send(
                     {
                         "type": "tutor.audio",
