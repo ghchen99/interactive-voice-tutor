@@ -55,3 +55,35 @@ def test_stream_reply_splits_text_from_separate_model_calls() -> None:
         ("canvas", {"type": "canvas.upsert"}),
         ("sentence", "What acts down?"),
     ]
+
+
+def test_synthesizer_stream_copies_each_chunk(monkeypatch) -> None:
+    import ctypes
+
+    import azure.cognitiveservices.speech as speechsdk
+
+    from voice import tts
+
+    audio = bytes(range(256)) * 40  # 10240 bytes: two full reads and a partial one.
+
+    class FakeStream:
+        status = speechsdk.StreamStatus.AllData
+
+        def __init__(self, _result):
+            self.position = 0
+
+        def read_data(self, buffer: bytes) -> int:
+            # The SDK writes into the caller's (immutable) bytes object in place.
+            data = audio[self.position : self.position + len(buffer)]
+            ctypes.memmove(ctypes.c_char_p(buffer), data, len(data))
+            self.position += len(data)
+            return len(data)
+
+    result = SimpleNamespace(reason=speechsdk.ResultReason.SynthesizingAudioStarted)
+    synthesizer = tts.Synthesizer.__new__(tts.Synthesizer)
+    synthesizer._synthesizer = SimpleNamespace(start_speaking_text_async=lambda _text: SimpleNamespace(get=lambda: result))
+    monkeypatch.setattr(tts.speechsdk, "AudioDataStream", FakeStream)
+
+    chunks: list[bytes] = []
+    synthesizer.stream("hello", chunks.append)
+    assert b"".join(chunks) == audio

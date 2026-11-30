@@ -92,47 +92,105 @@ export class MicCapture {
   }
 }
 
+// One continuous sample queue with linear resampling that carries state across chunks, so
+// streamed 100 ms chunks join seamlessly. Separate AudioBufferSourceNodes are resampled one
+// by one and click at every boundary.
+const PLAYBACK_WORKLET = `
+class Playback extends AudioWorkletProcessor {
+  constructor() {
+    super()
+    this.reset()
+    this.port.onmessage = ({ data }) => {
+      if (data.type === "clear") return this.reset()
+      this.chunks.push(data.samples)
+      this.step = data.rate / sampleRate
+      this.lastId = data.id
+      this.active = true
+    }
+  }
+  reset() {
+    this.chunks = []
+    this.offset = 0
+    this.a = 0
+    this.b = 0
+    this.frac = 1
+    this.step = 0.5
+    this.active = false
+  }
+  pull() {
+    while (this.chunks.length) {
+      const chunk = this.chunks[0]
+      if (this.offset < chunk.length) return chunk[this.offset++]
+      this.chunks.shift()
+      this.offset = 0
+    }
+    return undefined
+  }
+  process(_inputs, outputs) {
+    const out = outputs[0][0]
+    for (let i = 0; i < out.length; i++) {
+      while (this.frac >= 1) {
+        const sample = this.pull()
+        if (sample === undefined) break
+        this.a = this.b
+        this.b = sample
+        this.frac -= 1
+      }
+      if (this.frac >= 1) {
+        out[i] = 0
+        continue
+      }
+      out[i] = this.a + (this.b - this.a) * this.frac
+      this.frac += this.step
+    }
+    if (this.active && this.frac >= 1 && !this.chunks.length) {
+      this.active = false
+      this.port.postMessage(this.lastId)
+    }
+    return true
+  }
+}
+registerProcessor("playback", Playback)
+`
+
 export class PcmPlayer {
-  private ctx: AudioContext
-  private playHead = 0
-  private sources = new Set<AudioBufferSourceNode>()
+  private node?: AudioWorkletNode
+  private ready: Promise<void>
+  private lastId = 0
+  private queued = false
   onIdle?: () => void
 
   constructor(ctx: AudioContext) {
-    this.ctx = ctx
+    const url = URL.createObjectURL(new Blob([PLAYBACK_WORKLET], { type: "application/javascript" }))
+    this.ready = ctx.audioWorklet.addModule(url).then(() => {
+      URL.revokeObjectURL(url)
+      const node = new AudioWorkletNode(ctx, "playback", { numberOfInputs: 0, outputChannelCount: [1] })
+      node.connect(ctx.destination)
+      node.port.onmessage = (event: MessageEvent<number>) => {
+        // Ignore idle reports that raced with chunks still in flight to the worklet.
+        if (event.data !== this.lastId || !this.queued) return
+        this.queued = false
+        this.onIdle?.()
+      }
+      this.node = node
+    })
   }
 
   get playing() {
-    return this.sources.size > 0
+    return this.queued
   }
 
   enqueue(pcm: Int16Array, sampleRate: number) {
     if (!pcm.length) return
-    const buffer = this.ctx.createBuffer(1, pcm.length, sampleRate)
-    const channel = buffer.getChannelData(0)
-    for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 0x8000
-    const source = this.ctx.createBufferSource()
-    source.buffer = buffer
-    source.connect(this.ctx.destination)
-    this.playHead = Math.max(this.playHead, this.ctx.currentTime)
-    source.start(this.playHead)
-    this.playHead += buffer.duration
-    this.sources.add(source)
-    source.onended = () => {
-      this.sources.delete(source)
-      if (!this.sources.size) this.onIdle?.()
-    }
+    const samples = new Float32Array(pcm.length)
+    for (let i = 0; i < pcm.length; i++) samples[i] = pcm[i] / 0x8000
+    const id = ++this.lastId
+    this.queued = true
+    void this.ready.then(() => this.node?.port.postMessage({ samples, rate: sampleRate, id }, [samples.buffer]))
   }
 
   stop() {
-    for (const source of this.sources) {
-      try {
-        source.stop()
-      } catch {
-        // Already stopped.
-      }
-    }
-    this.sources.clear()
-    this.playHead = 0
+    this.queued = false
+    void this.ready.then(() => this.node?.port.postMessage({ type: "clear" }))
   }
 }

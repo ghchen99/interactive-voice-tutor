@@ -50,7 +50,9 @@ class Synthesizer:
         buffer = bytes(CHUNK_BYTES)
         carry = b""
         while (size := stream.read_data(buffer)) > 0:
-            data = carry + buffer[:size]
+            # read_data overwrites `buffer` in place, so copy it before the next read. A plain
+            # slice or `b"" + buffer` can return the same object.
+            data = carry + bytes(memoryview(buffer)[:size])
             # Only forward whole 16-bit samples so the browser never sees a split sample.
             whole = len(data) - len(data) % 2
             carry = data[whole:]
