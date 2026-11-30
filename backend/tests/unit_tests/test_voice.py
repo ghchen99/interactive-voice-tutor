@@ -1,4 +1,7 @@
-from voice.agent_client import content_text, split_sentences
+import asyncio
+from types import SimpleNamespace
+
+from voice.agent_client import TutorAgent, content_text, split_sentences
 
 
 def test_split_sentences_keeps_incomplete_tail() -> None:
@@ -20,3 +23,35 @@ def test_content_text_skips_reasoning_blocks() -> None:
         {"type": "text", "text": "work."},
     ]
     assert content_text(content) == "Nice work."
+
+
+def test_stream_reply_splits_text_from_separate_model_calls() -> None:
+    def chunk(message_id: str, text: str, tool_calls: list | None = None) -> SimpleNamespace:
+        message = {"type": "AIMessageChunk", "id": message_id, "content": text, "tool_call_chunks": tool_calls or []}
+        return SimpleNamespace(event="messages", data=(message, {}))
+
+    async def stream(*_args, **_kwargs):
+        for part in [
+            chunk("a", "Let me draw it"),
+            chunk("a", "?"),
+            chunk("a", "", [{"name": "plot_graph", "args": "{"}]),
+            SimpleNamespace(event="custom", data={"type": "canvas.upsert"}),
+            chunk("b", "What acts down"),
+            chunk("b", "?"),
+        ]:
+            yield part
+
+    agent = TutorAgent.__new__(TutorAgent)
+    agent._assistant_id = "agent"
+    agent._client = SimpleNamespace(runs=SimpleNamespace(stream=stream))
+
+    async def collect() -> list[tuple[str, object]]:
+        return [item async for item in agent.stream_reply("thread", "hi")]
+
+    # Spoken text before a tool call is released before the tool runs, and separate
+    # model calls are never glued into one sentence.
+    assert asyncio.run(collect()) == [
+        ("sentence", "Let me draw it?"),
+        ("canvas", {"type": "canvas.upsert"}),
+        ("sentence", "What acts down?"),
+    ]

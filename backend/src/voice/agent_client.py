@@ -50,6 +50,7 @@ class TutorAgent:
         if canvas_responses:
             payload["canvas_responses"] = canvas_responses
         buffer = ""
+        message_id = None
         async for part in self._client.runs.stream(
             thread_id,
             self._assistant_id,
@@ -68,6 +69,13 @@ class TutorAgent:
             message, _metadata = part.data
             if message.get("type") != "AIMessageChunk":
                 continue
+            if message.get("id") != message_id or message.get("tool_call_chunks"):
+                # Text ends when the model starts calling a tool or a new model call begins,
+                # so speak it now instead of waiting for the tool and the next call.
+                message_id = message.get("id")
+                if buffer.strip():
+                    yield "sentence", buffer.strip()
+                buffer = ""
             buffer += content_text(message.get("content"))
             sentences, buffer = split_sentences(buffer)
             for sentence in sentences:

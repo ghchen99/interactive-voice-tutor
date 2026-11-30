@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useReducer, useRef } from "react"
 
 import { MicCapture, PcmPlayer } from "@/lib/audio"
+import { parseAudioFrame } from "@/lib/protocol"
 import type { CanvasItem, CanvasResponse, ClientMessage, ServerMessage } from "@/lib/protocol"
 
 export type SessionStatus = "idle" | "connecting" | "listening" | "thinking" | "speaking"
@@ -150,12 +151,6 @@ export function useTutorSession() {
           dispatch({ type: "tutor", turnId: message.turn_id, text: message.text })
         }
         break
-      case "tutor.audio":
-        if (!cancelledTurns.current.has(message.turn_id)) {
-          player.current?.enqueue(message.audio, outputRate.current)
-          dispatch({ type: "status", status: "speaking" })
-        }
-        break
       case "tutor.done":
         if (!player.current?.playing) dispatch({ type: "status", status: "listening" })
         break
@@ -177,6 +172,13 @@ export function useTutorSession() {
         dispatch({ type: "error", message: message.message })
         break
     }
+  }, [])
+
+  const handleAudio = useCallback((frame: ArrayBuffer) => {
+    const { turnId, pcm } = parseAudioFrame(frame)
+    if (cancelledTurns.current.has(turnId)) return
+    player.current?.enqueue(pcm, outputRate.current)
+    dispatch({ type: "status", status: "speaking" })
   }, [])
 
   const stop = useCallback(() => {
@@ -203,7 +205,11 @@ export function useTutorSession() {
 
     const socket = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/voice`)
     ws.current = socket
-    socket.onmessage = (event) => handleMessage(JSON.parse(event.data) as ServerMessage)
+    socket.binaryType = "arraybuffer"
+    socket.onmessage = (event) => {
+      if (event.data instanceof ArrayBuffer) handleAudio(event.data)
+      else handleMessage(JSON.parse(event.data) as ServerMessage)
+    }
     socket.onclose = () => {
       if (ws.current !== socket) return
       dispatch({ type: "system", text: "Session ended." })
@@ -227,7 +233,7 @@ export function useTutorSession() {
       dispatch({ type: "mic", available: false })
       dispatch({ type: "system", text: "Microphone unavailable, so type to the tutor instead." })
     }
-  }, [handleMessage, stop])
+  }, [handleAudio, handleMessage, stop])
 
   useEffect(() => stop, [stop])
 
