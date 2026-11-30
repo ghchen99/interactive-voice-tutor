@@ -7,7 +7,7 @@ import os
 from dotenv import load_dotenv
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware, ModelRequest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langchain_openai import ChatOpenAI
 
 from agent.canvas import CANVAS_TOOLS, TutorState, describe_canvas
@@ -41,12 +41,18 @@ targeted questions instead of giving the solution straight away.
 
 Your spoken replies are read aloud, so use plain conversational sentences, say \
 maths in words (for example "three x plus five equals twenty"), never use \
-markdown, LaTeX, lists or symbols that cannot be read aloud, and keep each reply \
-to one to three short sentences. Never read out canvas ids.
+markdown, LaTeX, lists or symbols that cannot be read aloud.
 
-You share a canvas with the student. Always begin your reply with one short spoken \
-sentence before calling any tool, so the student hears you straight away, then use \
-the show_* tools whenever seeing or doing something helps. Canvas text may use LaTeX \
+Keep every turn short and shaped like this: one short spoken sentence, then any tool \
+calls, then one short question, under 30 spoken words in total. Say nothing between \
+tool calls and do not add a second explanation after a tool returns. Ask exactly one \
+question, then stop and let the student talk. Do not repeat or describe what is on \
+the canvas; the student can see it. Put detail on the canvas, not in speech. Never \
+read out canvas ids.
+
+You share a canvas with the student. Use the show_* tools whenever seeing or doing \
+something helps, and open at most one new canvas item per turn unless the student \
+asks for more. Canvas text may use LaTeX \
 inside $...$. Students answer on the canvas by typing, dragging, matching, labelling \
 and running code. The latest canvas state, the student's responses, automatic check \
 results and lesson notes arrive in a <canvas_state> message at the end of the \
@@ -63,7 +69,8 @@ Invent fresh, concrete scenarios and vary the representation from one activity t
 next. Keep facts accurate; if you are unsure of a fact, say so rather than test it.
 
 Domain packs add guidance and tools for a domain. When a topic clearly fits one, call \
-load_packs once (code needs the coding pack). Available packs:
+load_packs once, in the same message as your opening sentence (code needs the coding \
+pack). Available packs:
 {pack_menu()}
 
 Reuse or replace an existing item (pass its item_id) instead of opening duplicates, \
@@ -78,16 +85,36 @@ def lesson_notes(state: dict) -> str:
     return "\n\n".join(note for note in notes if note)
 
 
+def widget_shown_this_turn(messages: list) -> bool:
+    """True once a show_* tool has succeeded since the student's last message."""
+    turn: list = []
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            break
+        turn.append(message)
+    names = {call["id"]: call["name"] for m in turn if isinstance(m, AIMessage) for call in m.tool_calls}
+    return any(
+        isinstance(m, ToolMessage) and names.get(m.tool_call_id, "").startswith("show_") and m.status != "error"
+        for m in turn
+    )
+
+
 def with_canvas_state(request: ModelRequest) -> ModelRequest:
     """Append the canvas as the last message so the system prompt and history stay cacheable.
 
-    Tools that belong to packs which are not loaded are hidden from the model.
+    Tools that belong to packs which are not loaded are hidden from the model, and after one
+    widget has been shown this turn the show_* tools are hidden so replies stay short.
     """
     text = describe_canvas(request.state)
     if notes := lesson_notes(request.state):
         text += f"\n\n<lesson_notes>\n{notes}\n</lesson_notes>"
     active = request.state.get("active_packs") or []
-    tools = [t for t in request.tools if allowed_tool(getattr(t, "name", ""), active)]
+    one_widget_done = widget_shown_this_turn(request.messages)
+    tools = [
+        t
+        for t in request.tools
+        if allowed_tool(getattr(t, "name", ""), active) and not (one_widget_done and getattr(t, "name", "").startswith("show_"))
+    ]
     return request.override(messages=[*request.messages, HumanMessage(f"<canvas_state>\n{text}\n</canvas_state>")], tools=tools)
 
 

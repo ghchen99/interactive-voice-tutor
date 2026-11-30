@@ -1,0 +1,59 @@
+# TODO
+
+## Interruptions (priority)
+
+- [ ] Pause, confirm, then cancel or resume: on the first STT partial the browser pauses
+      playback; confirm after ~300 ms of speech, 2+ words or a non-empty final, then cancel the
+      run; otherwise resume within ~800 ms.
+- [ ] Record only what was heard: the playback worklet tracks sentence boundaries, the client
+      sends `tutor.played {turn_id, text, ms}`, and the gateway rewrites the last AI message via
+      `threads.update_state` with the heard text plus an `[interrupted]` note.
+- [ ] Ignore echo: drop partials that match the sentence currently playing, or use server VAD
+      with echo cancellation (Voice Live).
+- [ ] Have the model acknowledge the interruption and answer the new question instead of
+      repeating itself.
+
+## Latency and voice
+
+- [ ] Turn telemetry: `speech_end`, `stt_final`, `llm_first_token`, `tts_first_byte`,
+      `client_play_start` and tool calls, with OpenTelemetry spans.
+- [ ] Endpointing: `Speech_SegmentationSilenceTimeoutMs` ~300–500 ms or semantic end of turn;
+      optionally start the model on stable partials.
+- [ ] Try `reasoning={"effort": "low"}`; later, a fast talker model with the current model as
+      thinker.
+- [ ] Run the graph in the gateway process to remove the ~0.5 s Agent Server hop.
+- [ ] Send only changed canvas items in `<canvas_state>`.
+- [ ] Spike speech-to-speech (Azure OpenAI Realtime or Voice Live) with the same widget tools;
+      compare a Flash TTS voice.
+- [ ] Config: separate `AZURE_SPEECH_KEY`; configurable endpoint, region and voice; co-locate
+      services.
+- [ ] Downsample the mic in the capture worklet instead of on the main thread.
+
+## Teaching quality
+
+- [ ] Lesson state and hint ladder: `objective`, `stage`, `hint_level`, `misconceptions` and
+      `evidence` in `TutorState`, with a policy node for the next move and representation.
+- [ ] Backend-sampled parameters with answers computed by sympy or domain engines.
+- [ ] Cited facts: retrieval with citations and a `cited_fact` checker.
+- [ ] Rubric judge for `free_response` as advisory feedback with confidence.
+- [ ] Activity bank: versioned YAML activities with `find_activity(topic, level, objective)`,
+      validated in CI against the widget registry.
+
+## Widgets and canvas
+
+- [ ] `map`: MapLibre or Leaflet with GeoJSON via `data_ref`.
+- [ ] `media`: audio, video and images with cue points; Wikimedia Commons with licence metadata.
+- [ ] Labelled images from curated assets with pre-annotated hotspots.
+- [ ] `data_ref` tools (`get_dataset`, `find_image`) so large data goes by reference.
+- [ ] Capability packs: music (abcjs or VexFlow, Tone.js, tonal), ML (TF.js playground),
+      markets (lightweight-charts, paper trading), maths (MathLive, Compute Engine, JSXGraph or
+      Mafs), SQL (sql.js or DuckDB-WASM).
+- [ ] Shared surface: tldraw (check licence) or Excalidraw, with `focus` and `highlight`.
+- [ ] Shrink the ~1.7 MB concept-map chunk: run ELK in a web worker or switch to dagre.
+
+## Robustness
+
+- [ ] Reconnect and resume with `session.resume{thread_id}`.
+- [ ] Contract version handshake: send `CONTRACT_VERSION` in `session.ready`.
+- [ ] Transcript correction.
+- [ ] `dev.ps1`: restart a hot-reloaded service instead of stopping everything.
