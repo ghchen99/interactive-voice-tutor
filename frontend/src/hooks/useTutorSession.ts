@@ -110,6 +110,11 @@ function reducer(state: State, action: Action): State {
 }
 
 const RESPONSE_DEBOUNCE_MS = 300
+// The tutor often marks work and shows the next question in the same turn, so later canvas
+// changes wait until the marks have been visible for this long.
+const FEEDBACK_HOLD_MS = 2500
+
+type CanvasMessage = Extract<ServerMessage, { type: "canvas.upsert" | "canvas.feedback" | "canvas.remove" }>
 
 export function useTutorSession() {
   const [state, dispatch] = useReducer(reducer, initialState)
@@ -122,6 +127,9 @@ export function useTutorSession() {
   const pendingResponses = useRef(new Map<string, CanvasResponse>())
   const flushTimer = useRef<number | undefined>(undefined)
   const levelListeners = useRef(new Set<(level: number) => void>())
+  const canvasQueue = useRef<CanvasMessage[]>([])
+  const holdUntil = useRef(0)
+  const holdTimer = useRef<number | undefined>(undefined)
 
   const send = useCallback((message: ClientMessage) => {
     if (ws.current?.readyState === WebSocket.OPEN) ws.current.send(JSON.stringify(message))
@@ -134,6 +142,45 @@ export function useTutorSession() {
     }
     pendingResponses.current.clear()
   }, [send])
+
+  const applyCanvas = useCallback((message: CanvasMessage) => {
+    switch (message.type) {
+      case "canvas.upsert":
+        pendingResponses.current.delete(message.item.id)
+        dispatch({ type: "upsert", item: message.item })
+        break
+      case "canvas.feedback":
+        dispatch({ type: "feedback", itemId: message.item_id, feedback: message.feedback })
+        holdUntil.current = performance.now() + FEEDBACK_HOLD_MS
+        break
+      case "canvas.remove":
+        dispatch({ type: "remove", itemId: message.item_id })
+        break
+    }
+  }, [])
+
+  const drainCanvas = useCallback(
+    function drain() {
+      window.clearTimeout(holdTimer.current)
+      holdTimer.current = undefined
+      while (canvasQueue.current.length > 0) {
+        const wait = holdUntil.current - performance.now()
+        if (wait > 0) {
+          holdTimer.current = window.setTimeout(drain, wait)
+          return
+        }
+        applyCanvas(canvasQueue.current.shift()!)
+      }
+    },
+    [applyCanvas],
+  )
+
+  const resetCanvasQueue = useCallback(() => {
+    window.clearTimeout(holdTimer.current)
+    holdTimer.current = undefined
+    canvasQueue.current = []
+    holdUntil.current = 0
+  }, [])
 
   const handleMessage = useCallback((message: ServerMessage) => {
     switch (message.type) {
@@ -162,20 +209,16 @@ export function useTutorSession() {
         dispatch({ type: "status", status: "listening" })
         break
       case "canvas.upsert":
-        pendingResponses.current.delete(message.item.id)
-        dispatch({ type: "upsert", item: message.item })
-        break
       case "canvas.feedback":
-        dispatch({ type: "feedback", itemId: message.item_id, feedback: message.feedback })
-        break
       case "canvas.remove":
-        dispatch({ type: "remove", itemId: message.item_id })
+        canvasQueue.current.push(message)
+        drainCanvas()
         break
       case "error":
         dispatch({ type: "error", message: message.message })
         break
     }
-  }, [])
+  }, [drainCanvas])
 
   const handleAudio = useCallback((frame: ArrayBuffer) => {
     const { turnId, pcm } = parseAudioFrame(frame)
@@ -189,6 +232,7 @@ export function useTutorSession() {
     ws.current = null
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "session.stop" }))
     socket?.close()
+    resetCanvasQueue()
     mic.current?.stop()
     mic.current = null
     player.current?.stop()
@@ -196,7 +240,7 @@ export function useTutorSession() {
     audioCtx.current = null
     dispatch({ type: "status", status: "idle" })
     dispatch({ type: "partial", text: "" })
-  }, [])
+  }, [resetCanvasQueue])
 
   const start = useCallback(async () => {
     dispatch({ type: "error", message: null })
