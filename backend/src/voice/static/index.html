@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Voice tutor – dev client</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 720px; margin: 2rem auto; padding: 0 1rem; }
+    #log { border: 1px solid #ccc; border-radius: 6px; padding: .75rem; height: 360px; overflow-y: auto; }
+    .student { color: #0b5394; } .tutor { color: #38761d; } .meta { color: #888; font-size: .85em; }
+    #partial { color: #888; font-style: italic; min-height: 1.4em; }
+    form { display: flex; gap: .5rem; margin-top: .75rem; } input { flex: 1; }
+  </style>
+</head>
+<body>
+  <h1>Voice tutor – dev client</h1>
+  <p class="meta">Development page for the voice gateway. Use headphones to avoid the tutor hearing itself.</p>
+  <button id="start">Start session</button>
+  <button id="stop" disabled>Stop</button>
+  <span id="status" class="meta">Idle</span>
+  <div id="partial"></div>
+  <div id="log"></div>
+  <form id="typed">
+    <input id="text" placeholder="Or type a message" disabled>
+    <button disabled>Send</button>
+  </form>
+
+<script>
+const INPUT_RATE = 16000;
+const workletSource = `
+class Capture extends AudioWorkletProcessor {
+  process(inputs) {
+    const channel = inputs[0][0];
+    if (channel) this.port.postMessage(channel.slice(0));
+    return true;
+  }
+}
+registerProcessor("capture", Capture);`;
+
+let ws, audioCtx, micStream, playHead = 0;
+let playing = [];
+const cancelledTurns = new Set();
+const $ = (id) => document.getElementById(id);
+
+function log(text, cls) {
+  const line = document.createElement("div");
+  line.className = cls;
+  line.textContent = text;
+  $("log").append(line);
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function downsampleToPcm16(float32, fromRate) {
+  const ratio = fromRate / INPUT_RATE;
+  const out = new Int16Array(Math.floor(float32.length / ratio));
+  for (let i = 0; i < out.length; i++) {
+    const start = Math.floor(i * ratio), end = Math.min(Math.floor((i + 1) * ratio), float32.length);
+    let sum = 0;
+    for (let j = start; j < end; j++) sum += float32[j];
+    const sample = Math.max(-1, Math.min(1, sum / Math.max(1, end - start)));
+    out[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return out;
+}
+
+function playPcm16(base64, sampleRate) {
+  const bytes = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  const pcm = new Int16Array(bytes.buffer, 0, Math.floor(bytes.length / 2));
+  const buffer = audioCtx.createBuffer(1, pcm.length, sampleRate);
+  const channel = buffer.getChannelData(0);
+  for (let i = 0; i < pcm.length; i++) channel[i] = pcm[i] / 0x8000;
+  const source = audioCtx.createBufferSource();
+  source.buffer = buffer;
+  source.connect(audioCtx.destination);
+  playHead = Math.max(playHead, audioCtx.currentTime);
+  source.start(playHead);
+  playHead += buffer.duration;
+  playing.push(source);
+  source.onended = () => { playing = playing.filter((s) => s !== source); };
+}
+
+function stopPlayback() {
+  playing.forEach((s) => { try { s.stop(); } catch {} });
+  playing = [];
+  playHead = 0;
+}
+
+async function start() {
+  audioCtx = new AudioContext();
+  micStream = await navigator.mediaDevices.getUserMedia({
+    audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+  });
+  const url = URL.createObjectURL(new Blob([workletSource], { type: "application/javascript" }));
+  await audioCtx.audioWorklet.addModule(url);
+  const capture = new AudioWorkletNode(audioCtx, "capture");
+  audioCtx.createMediaStreamSource(micStream).connect(capture);
+
+  let outputRate = 24000;
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/voice`);
+  ws.binaryType = "arraybuffer";
+  capture.port.onmessage = (e) => {
+    if (ws.readyState === WebSocket.OPEN) ws.send(downsampleToPcm16(e.data, audioCtx.sampleRate).buffer);
+  };
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    switch (msg.type) {
+      case "session.ready":
+        outputRate = msg.output_sample_rate;
+        $("status").textContent = "Listening…";
+        $("text").disabled = $("typed").querySelector("button").disabled = false;
+        break;
+      case "transcript.partial":
+        $("partial").textContent = msg.text;
+        break;
+      case "transcript.final":
+        $("partial").textContent = "";
+        log(`You: ${msg.text}`, "student");
+        break;
+      case "tutor.text":
+        if (!cancelledTurns.has(msg.turn_id)) log(`Tutor: ${msg.text}`, "tutor");
+        break;
+      case "tutor.audio":
+        if (!cancelledTurns.has(msg.turn_id)) playPcm16(msg.audio, outputRate);
+        break;
+      case "tutor.interrupted":
+        cancelledTurns.add(msg.turn_id);
+        stopPlayback();
+        log("(tutor interrupted)", "meta");
+        break;
+      case "error":
+        log(`Error: ${msg.message}`, "meta");
+        break;
+    }
+  };
+  ws.onclose = () => stop();
+  $("start").disabled = true;
+  $("stop").disabled = false;
+  $("status").textContent = "Connecting…";
+}
+
+function stop() {
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "session.stop" }));
+  ws?.close();
+  micStream?.getTracks().forEach((t) => t.stop());
+  stopPlayback();
+  audioCtx?.close();
+  ws = audioCtx = micStream = undefined;
+  $("start").disabled = false;
+  $("stop").disabled = true;
+  $("text").disabled = $("typed").querySelector("button").disabled = true;
+  $("status").textContent = "Idle";
+}
+
+$("start").onclick = () => start().catch((err) => { log(`Error: ${err.message}`, "meta"); stop(); });
+$("stop").onclick = stop;
+$("typed").onsubmit = (e) => {
+  e.preventDefault();
+  const text = $("text").value.trim();
+  if (text && ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "user.text", text }));
+  $("text").value = "";
+};
+</script>
+</body>
+</html>

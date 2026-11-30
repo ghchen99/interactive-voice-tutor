@@ -5,10 +5,14 @@ description = "LangGraph agent backend for the interactive voice tutor."
 requires-python = ">=3.11"
 dependencies = [
   "azure-cognitiveservices-speech",
+  "fastapi",
   "langchain",
   "langchain-openai",
   "langgraph",
+  "langgraph-sdk",
   "python-dotenv",
+  "uvicorn",
+  "websockets",
 ]
 
 [dependency-groups]
@@ -27,6 +31,9 @@ build-backend = "setuptools.build_meta"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+voice = ["static/*"]
 
 [tool.ruff]
 lint.select = ["E", "F", "I", "UP"]
