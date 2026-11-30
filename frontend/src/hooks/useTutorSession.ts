@@ -85,7 +85,9 @@ function reducer(state: State, action: Action): State {
       const items = exists
         ? state.items.map((item) => (item.id === action.item.id ? action.item : item))
         : [...state.items, action.item]
-      return { ...state, items, activeItemId: action.item.id }
+      // A replaced item starts fresh, matching the backend which clears its stored response.
+      const { [action.item.id]: _replaced, ...responses } = state.responses
+      return { ...state, items, responses, activeItemId: action.item.id }
     }
     case "feedback":
       return {
@@ -160,6 +162,7 @@ export function useTutorSession() {
         dispatch({ type: "status", status: "listening" })
         break
       case "canvas.upsert":
+        pendingResponses.current.delete(message.item.id)
         dispatch({ type: "upsert", item: message.item })
         break
       case "canvas.feedback":

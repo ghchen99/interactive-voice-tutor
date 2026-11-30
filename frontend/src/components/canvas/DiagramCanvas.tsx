@@ -1,5 +1,6 @@
+import type { WidgetViewProps } from "@/components/canvas/widget-types"
 import { MarkIndicator } from "@/components/canvas/MarkIndicator"
-import type { DiagramItem, SceneElement } from "@/lib/protocol"
+import type { SceneElement } from "@/lib/protocol"
 
 const VIEW_WIDTH = 100
 const VIEW_HEIGHT = 70
@@ -16,7 +17,7 @@ const THEME_COLOURS: Record<string, string> = {
 }
 
 /** Theme colour names map to CSS variables; plain CSS colour names and hex values pass through. */
-function colour(value: string | undefined, fallback: string) {
+function colour(value: string | null | undefined, fallback: string) {
   if (!value) return fallback
   if (value in THEME_COLOURS) return THEME_COLOURS[value]
   return /^[#a-zA-Z0-9(),.% -]+$/.test(value) ? value : fallback
@@ -40,8 +41,8 @@ function Shape({ element }: { element: SceneElement }) {
           <line
             x1={element.x}
             y1={element.y}
-            x2={element.x2}
-            y2={element.y2}
+            x2={element.x2 ?? undefined}
+            y2={element.y2 ?? undefined}
             {...common}
             strokeWidth={strokeWidthPx}
             markerEnd={element.kind === "arrow" ? "url(#arrowhead)" : undefined}
@@ -82,7 +83,7 @@ function Shape({ element }: { element: SceneElement }) {
         </text>
       )
     case "slot":
-      return element.x2 !== undefined && element.y2 !== undefined ? (
+      return element.x2 != null && element.y2 != null ? (
         <g>
           <line x1={element.x} y1={element.y} x2={element.x2} y2={element.y2} stroke="var(--diagram-accent)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" strokeDasharray="4 3" />
           <circle cx={element.x2} cy={element.y2} r={0.6} fill="var(--diagram-accent)" />
@@ -91,28 +92,23 @@ function Shape({ element }: { element: SceneElement }) {
   }
 }
 
-interface Props {
-  item: DiagramItem
-  labels: Record<string, string>
-  onChange: (labels: Record<string, string>) => void
-}
-
 /** Deterministic SVG scene with HTML inputs over label slots, so students type rather than draw. */
-export function DiagramCanvas({ item, labels, onChange }: Props) {
-  const slots = item.spec.elements.filter((element) => element.kind === "slot" && element.id)
+export function DiagramCanvas({ item, response, onChange }: WidgetViewProps<"diagram">) {
+  const labels = response?.labels ?? {}
+  const slots = item.props.elements.filter((element) => element.kind === "slot" && element.id)
   return (
     <div className="space-y-3">
       <div
         className="relative w-full overflow-hidden rounded-lg border bg-[var(--diagram-background)]"
         style={{ aspectRatio: `${VIEW_WIDTH} / ${VIEW_HEIGHT}` }}
       >
-        <svg viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`} className="absolute inset-0 size-full" role="img" aria-label={item.spec.description}>
+        <svg viewBox={`0 0 ${VIEW_WIDTH} ${VIEW_HEIGHT}`} className="absolute inset-0 size-full" role="img" aria-label={item.props.description}>
           <defs>
             <marker id="arrowhead" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto-start-reverse">
               <path d="M0,0 L10,5 L0,10 z" fill="context-stroke" />
             </marker>
           </defs>
-          {item.spec.elements.map((element, index) => (
+          {item.props.elements.map((element, index) => (
             <Shape key={index} element={element} />
           ))}
         </svg>
@@ -126,7 +122,7 @@ export function DiagramCanvas({ item, labels, onChange }: Props) {
             >
               <input
                 value={labels[slot.id!] ?? ""}
-                onChange={(event) => onChange({ ...labels, [slot.id!]: event.target.value })}
+                onChange={(event) => onChange({ labels: { ...labels, [slot.id!]: event.target.value } })}
                 placeholder="label?"
                 aria-label={`Label ${slot.id}`}
                 className="h-7 w-28 rounded-md border border-dashed border-[var(--diagram-accent)] bg-background/95 px-2 text-center text-xs shadow-sm outline-none backdrop-blur focus:border-solid focus:ring-2 focus:ring-[var(--diagram-accent)]/30"

@@ -3,28 +3,15 @@ import CodeMirror from "@uiw/react-codemirror"
 import { CheckCircle2Icon, LoaderCircleIcon, PlayIcon, TerminalIcon, XCircleIcon } from "lucide-react"
 import { useEffect, useState } from "react"
 
+import type { WidgetViewProps } from "@/components/canvas/widget-types"
 import { MarkComment } from "@/components/canvas/MarkIndicator"
 import { MathText } from "@/components/MathText"
 import { Button } from "@/components/ui/button"
-import type { CodeItem, TestResult } from "@/lib/protocol"
 import { runPython, warmUpPython } from "@/lib/python-runner"
 
-export interface CodeResponse {
-  code: string
-  stdout?: string
-  stderr?: string
-  tests?: TestResult[]
-}
-
-interface Props {
-  item: CodeItem
-  response: CodeResponse | undefined
-  onChange: (response: CodeResponse) => void
-}
-
-export function CodeCanvas({ item, response, onChange }: Props) {
+export function CodeCanvas({ item, response, onChange }: WidgetViewProps<"code">) {
   const [running, setRunning] = useState(false)
-  const code = response?.code ?? item.spec.starter_code
+  const code = response?.code ?? item.props.starter_code
   const isDark = document.documentElement.classList.contains("dark")
 
   useEffect(() => {
@@ -34,18 +21,18 @@ export function CodeCanvas({ item, response, onChange }: Props) {
   const run = async () => {
     setRunning(true)
     try {
-      const result = await runPython(code, item.spec.tests)
+      const result = await runPython(code, item.props.tests)
       onChange({ code, ...result })
     } finally {
       setRunning(false)
     }
   }
 
-  const hasRun = response?.stdout !== undefined || response?.stderr !== undefined
+  const hasRun = response?.stdout != null || response?.stderr != null
   return (
     <div className="space-y-4">
       <div className="rounded-lg bg-muted/60 px-4 py-3 text-sm">
-        <MathText text={item.spec.instructions} />
+        <MathText text={item.props.instructions} />
       </div>
       <div className="overflow-hidden rounded-lg border">
         <CodeMirror
@@ -80,9 +67,9 @@ export function CodeCanvas({ item, response, onChange }: Props) {
         {response?.stderr && <pre className="whitespace-pre-wrap text-rose-400">{response.stderr}</pre>}
         {hasRun && !response?.stdout && !response?.stderr && <p className="text-zinc-500">(no output)</p>}
       </div>
-      {item.spec.tests.length > 0 && (
+      {item.props.tests.length > 0 && (
         <ul className="grid gap-2 sm:grid-cols-2">
-          {item.spec.tests.map((test) => {
+          {item.props.tests.map((test) => {
             const result = response?.tests?.find((r) => r.name === test.name)
             return (
               <li key={test.name} className="flex items-start gap-2 rounded-lg border px-3 py-2 text-sm">

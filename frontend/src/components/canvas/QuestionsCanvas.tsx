@@ -1,19 +1,16 @@
+import type { WidgetViewProps } from "@/components/canvas/widget-types"
 import { MarkComment, MarkIndicator } from "@/components/canvas/MarkIndicator"
 import { MathText } from "@/components/MathText"
 import { Input } from "@/components/ui/input"
-import type { QuestionsItem } from "@/lib/protocol"
 import { cn } from "@/lib/utils"
 
-interface Props {
-  item: QuestionsItem
-  answers: Record<string, string>
-  onChange: (answers: Record<string, string>) => void
-}
-
-export function QuestionsCanvas({ item, answers, onChange }: Props) {
+export function QuestionsCanvas({ item, response, onChange: send }: WidgetViewProps<"questions">) {
+  const answers = response?.answers ?? {}
+  const onChange = (next: Record<string, string>) => send({ answers: next })
   return (
     <ol className="space-y-5">
-      {item.spec.questions.map((question, index) => {
+      {item.props.questions.map((question, index) => {
+        const options = question.options ?? []
         const mark = item.feedback?.marks[question.id]
         const answer = answers[question.id] ?? ""
         const set = (value: string) => onChange({ ...answers, [question.id]: value })
@@ -26,9 +23,9 @@ export function QuestionsCanvas({ item, answers, onChange }: Props) {
               <MathText text={question.prompt} className="flex-1 font-medium" />
               <MarkIndicator mark={mark} />
             </div>
-            {question.options.length ? (
+            {options.length ? (
               <div role="radiogroup" className="ml-8 grid gap-2 sm:grid-cols-2">
-                {question.options.map((option) => (
+                {options.map((option) => (
                   <button
                     key={option}
                     type="button"

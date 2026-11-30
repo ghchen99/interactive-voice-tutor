@@ -3,12 +3,14 @@
  * Tutor audio arrives as binary frames: a 4-byte little-endian turn id followed by
  * 24 kHz mono PCM16, streamed as it is synthesized. */
 
+import type { WidgetContracts } from "@/lib/widgets.gen"
+
+export type * from "@/lib/widgets.gen"
+
 /** Split a binary tutor audio frame into its turn id and PCM samples. */
 export function parseAudioFrame(frame: ArrayBuffer): { turnId: number; pcm: Int16Array } {
   return { turnId: new DataView(frame).getUint32(0, true), pcm: new Int16Array(frame, 4) }
 }
-
-export type Subject = "maths" | "physics" | "chemistry" | "biology" | "computing" | "general"
 
 export type MarkStatus = "correct" | "incorrect" | "partial" | "hint"
 
@@ -22,71 +24,24 @@ export interface Feedback {
   marks: Record<string, Mark>
 }
 
-export interface SceneElement {
-  kind: "line" | "arrow" | "circle" | "ellipse" | "rect" | "polygon" | "polyline" | "text" | "slot"
-  id?: string
-  x: number
-  y: number
-  x2?: number
-  y2?: number
-  r?: number
-  rx?: number
-  ry?: number
-  width?: number
-  height?: number
-  points?: [number, number][]
-  text?: string
-  size?: number
-  anchor?: "start" | "middle" | "end"
-  fill?: string
-  stroke?: string
-  dashed?: boolean
-}
+/** Widget contracts are generated from the backend registry (contracts/widgets.schema.json). */
+export type WidgetName = keyof WidgetContracts
+export type WidgetProps<W extends WidgetName> = WidgetContracts[W]["props"]
+export type WidgetResponse<W extends WidgetName> = WidgetContracts[W]["response"]
 
-export interface CodeTest {
-  name: string
-  code: string
-}
-
-export interface Question {
+export interface WidgetItem<W extends WidgetName> {
   id: string
-  prompt: string
-  options: string[]
-}
-
-interface BaseItem<K extends string, S> {
-  id: string
-  kind: K
+  widget: W
   title: string
-  subject: Subject
-  spec: S
+  topic: string
+  props: WidgetProps<W>
   feedback?: Feedback
 }
 
-export type WorkingItem = BaseItem<"working", { prompt: string }>
-export type CodeItem = BaseItem<
-  "code",
-  { language: "python"; instructions: string; starter_code: string; tests: CodeTest[] }
->
-export type DiagramItem = BaseItem<"diagram", { elements: SceneElement[]; description: string }>
-export type TableItem = BaseItem<"table", { columns: string[]; rows: string[][] }>
-export type QuestionsItem = BaseItem<"questions", { questions: Question[] }>
-
-export type CanvasItem = WorkingItem | CodeItem | DiagramItem | TableItem | QuestionsItem
-
-export interface TestResult {
-  name: string
-  passed: boolean
-  message?: string
-}
+export type CanvasItem = { [W in WidgetName]: WidgetItem<W> }[WidgetName]
 
 /** Structured student work sent back to the tutor instead of screenshots. */
-export type CanvasResponse =
-  | { lines: string[] }
-  | { code: string; stdout?: string; stderr?: string; tests?: TestResult[] }
-  | { labels: Record<string, string> }
-  | { cells: Record<string, string> }
-  | { answers: Record<string, string> }
+export type CanvasResponse = WidgetResponse<WidgetName>
 
 export type ServerMessage =
   | { type: "session.ready"; thread_id: string; input_sample_rate: number; output_sample_rate: number }

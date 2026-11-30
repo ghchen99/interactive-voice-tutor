@@ -1,65 +1,45 @@
-import { lazy, Suspense } from "react"
-import { BarChart3Icon, CodeIcon, FlaskConicalIcon, ListChecksIcon, PencilLineIcon, ShapesIcon } from "lucide-react"
+import { Suspense, type ComponentType } from "react"
+import {
+  BrainCircuitIcon,
+  CalendarRangeIcon,
+  CircleHelpIcon,
+  CodeIcon,
+  FishIcon,
+  MusicIcon,
+  PencilLineIcon,
+} from "lucide-react"
 
-import type { CodeResponse } from "@/components/canvas/CodeCanvas"
-import { DiagramCanvas } from "@/components/canvas/DiagramCanvas"
 import { ItemShell } from "@/components/canvas/ItemShell"
-import { QuestionsCanvas } from "@/components/canvas/QuestionsCanvas"
-import { TableCanvas } from "@/components/canvas/TableCanvas"
-import { WorkingCanvas } from "@/components/canvas/WorkingCanvas"
+import { getWidget } from "@/components/canvas/registry"
+import type { WidgetViewProps } from "@/components/canvas/widget-types"
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type { TutorSession } from "@/hooks/useTutorSession"
-import type { CanvasItem, CanvasResponse } from "@/lib/protocol"
-
-// The code editor is large, so load it only when the tutor opens a code canvas.
-const CodeCanvas = lazy(() => import("@/components/canvas/CodeCanvas").then((m) => ({ default: m.CodeCanvas })))
-
-const KIND_ICONS = {
-  working: PencilLineIcon,
-  code: CodeIcon,
-  diagram: ShapesIcon,
-  table: BarChart3Icon,
-  questions: ListChecksIcon,
-} as const
-
-const DESCRIPTIONS: Record<CanvasItem["kind"], string> = {
-  working: "Write one step per line. Press Enter for a new step.",
-  code: "Edit the code, run it, then ask the tutor to check.",
-  diagram: "Look closely and fill in any missing labels.",
-  table: "Fill in the blank cells.",
-  questions: "Answer each question.",
-}
-
-function field<T>(response: CanvasResponse | undefined, key: string, fallback: T): T {
-  return response && key in response ? ((response as Record<string, unknown>)[key] as T) : fallback
-}
+import type { CanvasItem, WidgetName } from "@/lib/protocol"
 
 function ItemBody({ item, session }: { item: CanvasItem; session: TutorSession }) {
-  const response = session.responses[item.id]
-  const update = (next: CanvasResponse) => session.updateResponse(item.id, next)
-  switch (item.kind) {
-    case "working":
-      return <WorkingCanvas item={item} lines={field(response, "lines", [])} onChange={(lines) => update({ lines })} />
-    case "code":
-      return (
-        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading editor…</p>}>
-          <CodeCanvas item={item} response={response as CodeResponse | undefined} onChange={update} />
-        </Suspense>
-      )
-    case "diagram":
-      return <DiagramCanvas item={item} labels={field(response, "labels", {})} onChange={(labels) => update({ labels })} />
-    case "table":
-      return <TableCanvas item={item} cells={field(response, "cells", {})} onChange={(cells) => update({ cells })} />
-    case "questions":
-      return <QuestionsCanvas item={item} answers={field(response, "answers", {})} onChange={(answers) => update({ answers })} />
+  const definition = getWidget(item.widget)
+  if (!definition) {
+    return (
+      <p className="text-sm text-muted-foreground">
+        This activity needs a newer version of the app. Ask the tutor to show it another way.
+      </p>
+    )
   }
+  const Component = definition.component as ComponentType<WidgetViewProps<WidgetName>>
+  return (
+    <Suspense fallback={<p className="text-sm text-muted-foreground">Loading…</p>}>
+      <Component item={item} response={session.responses[item.id]} onChange={(response) => session.updateResponse(item.id, response)} />
+    </Suspense>
+  )
 }
 
 function EmptyCanvas() {
   const ideas = [
+    { icon: FishIcon, text: "Teach me about harbour seals" },
+    { icon: CalendarRangeIcon, text: "Quiz me on the Chinese dynasties" },
+    { icon: MusicIcon, text: "Explain major and minor chords" },
     { icon: PencilLineIcon, text: "Help me solve 3x + 5 = 20" },
-    { icon: ShapesIcon, text: "Show me the forces on a box on a slope" },
-    { icon: FlaskConicalIcon, text: "Quiz me on the parts of an animal cell" },
+    { icon: BrainCircuitIcon, text: "How does a neural network learn?" },
     { icon: CodeIcon, text: "Help me write a Python function to find the average" },
   ]
   return (
@@ -67,8 +47,8 @@ function EmptyCanvas() {
       <div className="space-y-2">
         <h2 className="text-xl font-semibold tracking-tight">Your shared canvas</h2>
         <p className="max-w-md text-sm text-muted-foreground">
-          The tutor opens working-out, diagrams, tables, quizzes and code here. You answer by typing, running code and
-          filling in labels, and the tutor reads it directly.
+          Ask about anything. The tutor opens explainers, timelines, concept maps, charts, sorting tasks, quizzes,
+          diagrams and code here, and reads your answers directly.
         </p>
       </div>
       <ul className="grid w-full max-w-lg gap-2 sm:grid-cols-2">
@@ -86,12 +66,13 @@ function EmptyCanvas() {
 export function CanvasWorkspace({ session }: { session: TutorSession }) {
   const active = session.items.find((item) => item.id === session.activeItemId) ?? session.items.at(-1)
   if (!active) return <EmptyCanvas />
+  const definition = getWidget(active.widget)
   return (
     <div className="flex h-full flex-col gap-4 overflow-hidden p-4 lg:p-6">
       <Tabs value={active.id} onValueChange={session.selectItem}>
         <TabsList className="h-auto max-w-full flex-wrap justify-start">
           {session.items.map((item) => {
-            const Icon = KIND_ICONS[item.kind]
+            const Icon = getWidget(item.widget)?.icon ?? CircleHelpIcon
             return (
               <TabsTrigger key={item.id} value={item.id} className="max-w-56 gap-1.5">
                 <Icon />
@@ -105,7 +86,8 @@ export function CanvasWorkspace({ session }: { session: TutorSession }) {
         <ItemShell
           key={active.id}
           item={active}
-          description={DESCRIPTIONS[active.kind]}
+          description={definition?.hint}
+          interactive={definition?.interactive ?? false}
           canSubmit={session.connected}
           onSubmit={() => session.submitItem(active)}
         >

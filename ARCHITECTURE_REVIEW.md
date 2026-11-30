@@ -2,15 +2,20 @@
 
 Status: review of the code at commit `751abfd`, compared with
 [SPEC.md](./SPEC.md) and [TECH_STACK_SPEC.md](./TECH_STACK_SPEC.md). It has been updated for
-the streaming latency pass. Sections 1–2 describe the current code, the **Status** column in §2.2
-tracks each latency issue, and §6 records the measured results.
+the streaming latency pass and the any-topic widget pass. Sections 1–2 describe the code before
+those passes, the **Status** column in §2.2 tracks each latency issue, §6 records the latency
+results, and §7 records what the widget pass changed.
 
 Review priorities:
 
 1. **Latency** from the end of student speech to the first tutor audio.
-2. **No hardcoded exercises or subjects.** Activities should be data, not code.
+2. **No hardcoded exercises, subjects or domains.** A student may ask to learn anything, from seals
+   or music theory to coding, the history of China or trading. Activities should be data, not code.
 3. **Reuse existing frontend canvas and interactivity components**, and connect
    them to the agent through a flexible contract instead of one tool per subject.
+4. **Give the agent creative freedom without breaking schemas.** The agent should invent varied,
+   non-repetitive scenarios, but everything it sends to the UI must validate, and the canvas must
+   be readable as structured state rather than screenshots.
 
 ---
 
@@ -140,12 +145,12 @@ fixed service latency. The issues are listed below, from largest to smallest.
 | --- | --- | --- | --- | --- |
 | L1 | **The reasoning model is used for every conversational turn.** `include=["reasoning.encrypted_content"]` with no effort setting means hidden reasoning tokens are generated before speech starts. | `graph.py` | Measured time to first text was ~0.5–1.0 s at the default setting | **Open.** Same model kept, as requested. `effort="low"` is an option on the same deployment, but `minimal` is unsupported |
 | L2 | **The prompt tells the model to use tools before speaking** (“use the canvas tools… then talk about it”). A tool-first turn needs at least two model calls before the first spoken word. | `graph.py` `BASE_PROMPT` | Doubles TTFT on canvas turns | **Done.** The model now speaks first, and that text is released when the tool call starts |
-| L3 | **The LLM generates diagram coordinates.** `draw_labelled_diagram` asks the model for many `Shape` objects with x/y values. This produces hundreds of output tokens, gives inconsistent visual quality, and makes the student wait for all of them. | `canvas.py` | Seconds on diagram turns | **Open.** See §4.3 asset-based diagrams |
+| L3 | **The LLM generates diagram coordinates.** `draw_labelled_diagram` asks the model for many `Shape` objects with x/y values. This produces hundreds of output tokens, gives inconsistent visual quality, and makes the student wait for all of them. | `canvas.py` | Seconds on diagram turns | **Open.** See §4.3 curated assets and §4.4 presets and auto-layout |
 | L4 | **TTS is not streamed.** `speak_text_async().get()` returns only after the whole sentence has been synthesized. | `tts.py` | Adds roughly the full synthesis time of sentence 1 | **Done.** `AudioDataStream` sends 100 ms chunks |
 | L5 | **LLM streaming and TTS run serially.** `_tutor_turn` awaits TTS inside the `async for` loop, so it stops consuming agent tokens while it synthesizes. Each sentence adds the TTS round trip. | `session.py` | Gaps between sentences | **Done.** Concurrent stages with one-sentence lookahead |
 | L6 | **A synthesizer is created for each turn.** Its connection is not pre-opened, so the first sentence also pays for TLS/WebSocket setup. | `session.py` | Measured cold start at +0.35 s | **Done.** Two pre-connected synthesizers per session |
 | L7 | **The canvas is in the system prompt.** `describe_canvas` output is appended to the system message, so it changes whenever the canvas changes. This invalidates the provider prompt-prefix cache for the whole conversation history. | `graph.py` `tutor_prompt` | Higher TTFT as conversations grow | **Done.** Static system prompt with a trailing `<canvas_state>` message. The whole canvas is still sent each call |
-| L8 | **There is an extra network hop and persistence work.** The flow is gateway → Agent Server over HTTP/SSE, with checkpoint reads and writes at each step, before the gateway reaches Azure OpenAI. | `agent_client.py` | Measured ~0.5 s per turn | **Open.** See §4.5.5 |
+| L8 | **There is an extra network hop and persistence work.** The flow is gateway → Agent Server over HTTP/SSE, with checkpoint reads and writes at each step, before the gateway reaches Azure OpenAI. | `agent_client.py` | Measured ~0.5 s per turn | **Open.** See §4.6.5 |
 | L9 | **STT endpointing is not tuned.** It uses the default segmentation silence and does not start any work speculatively from stable partials. | `stt.py` | 0.3–0.8 s | **Open** |
 | L10 | **Audio uses base64 JSON** (+33% size, plus JSON parsing). The mic worklet also sends every 128-sample quantum, about 375 tiny WebSocket frames per second, and downsamples on the main thread. | `session.py`, `audio.ts` | Small but continuous | **Done.** Binary frames and 20 ms mic frames. Downsampling still runs on the main thread |
 | L11 | **Sentence splitting waits for the next token.** `(?<=[.!?])\s+` cannot emit a sentence until whitespace arrives after it. Text before a tool call and text after it were also joined (`"five?What"`), which caused missed breaks and multi-second MAI silences. | `agent_client.py` | One token per sentence, and seconds when text is joined | **Mostly done.** Text is flushed on a tool call or a new model call. Mid-message sentences still wait one token |
@@ -176,7 +181,8 @@ interaction requires changes in both languages:
 
 | Hardcoded concept | Locations that must change together |
 | --- | --- |
-| Subject list | `Subject` literal in `canvas.py`, `Subject` type in `protocol.ts`, subject defaults on each tool (`create_table` → chemistry, `draw_labelled_diagram` → biology, `plot_graph` → maths) |
+| Subject list | `Subject` literal in `canvas.py`, `Subject` type in `protocol.ts`, subject defaults on each tool (`create_table` → chemistry, `draw_labelled_diagram` → biology, `plot_graph` → maths). The list is school STEM only (`maths`…`computing`, `general`), so music, history, finance, ML or natural history have nowhere to go except `general` |
+| Widget vocabulary | All widgets are STEM-shaped: equation working, function graph, free-body diagram, Python editor. There is no timeline, map, concept map, chart, notation, audio or image widget, so most non-STEM topics fall back to voice plus a quiz |
 | Subject pedagogy | `BASE_PROMPT` “Subject playbooks” in `graph.py` |
 | Widget kinds | Tool functions in `canvas.py`, the `if/elif` chain in `describe_canvas`, the `CanvasItem` union and `CanvasResponse` union in `protocol.ts`, `switch` plus `KIND_ICONS` plus `DESCRIPTIONS` in `CanvasWorkspace.tsx`, and `Mark.target` grammar in two places |
 | Subject-specific visuals | `build_free_body_scene` and `build_graph_scene` in Python, rendered by a custom SVG renderer |
@@ -191,6 +197,11 @@ size and therefore latency (see L7).
 The other major issue is **correctness**. Activities are generated by the model and marked against
 answer keys written by the same model. This contradicts FR-04.2.
 
+The root cause is that the design models **subjects**. Subjects never run out, so every new topic
+needs new code. The tutor should model **representations** instead: timeline, map, chart, concept
+map, notation, code, equation and so on. There are only a few dozen of these, and any topic can be
+taught with a mix of them (§4.3).
+
 ---
 
 ## 4. Recommended architecture
@@ -202,10 +213,10 @@ flowchart LR
   subgraph Browser
     Reg[Widget renderers<br/>registered by contract name]
     Surface[Canvas surface<br/>tldraw / tabs host]
-    W1[MathLive / Compute Engine]
-    W2[JSXGraph or Mafs / GeoGebra]
-    W3[CodeMirror + Pyodide]
-    W4[Generic: table, quiz, labelled image]
+    W1[Universal primitives<br/>card, quiz, table, timeline,<br/>concept map, chart, map, media]
+    W2[Capability packs<br/>code, maths, music,<br/>ML, markets, science]
+    W3[Auto-layout + presets<br/>ELK / dagre, parametric scenes]
+    W4[Sandboxed runtimes<br/>Pyodide, sql.js, Tone.js, TF.js]
     Audio[Audio worklets<br/>capture + playback]
   end
   subgraph "Realtime gateway (single process)"
@@ -216,8 +227,9 @@ flowchart LR
   end
   subgraph Content
     Bank[(Activity bank<br/>JSON/YAML, versioned)]
-    Packs[(Subject/skill packs<br/>prompt fragments, rubrics)]
-    Check[Deterministic checkers<br/>sympy, units, tests, exact/set match]
+    Packs[(Domain packs<br/>prompt fragments, rubrics,<br/>allowed widgets)]
+    Data[(Data + grounding<br/>datasets, assets, retrieval)]
+    Check[Checkers<br/>exact, order, sympy, tests,<br/>rubric judge]
   end
 
   Contracts[(Shared widget contracts<br/>JSON Schema, versioned)]
@@ -227,30 +239,31 @@ flowchart LR
   Surface --> Reg
   Surface --> W1 & W2 & W3 & W4
   W1 & W2 & W3 & W4 -- typed events / responses --> Thinker
-  Thinker <--> Bank & Packs & Check
+  Thinker <--> Bank & Packs & Check & Data
   Thinker -- brief, intent --> Talker
   Talker --> TTS --> Audio
   Audio --> VAD --> Talker
 ```
 
-### 4.2 A shared widget contract (subject-agnostic), with subject logic on the backend
+### 4.2 A shared widget contract (domain-agnostic), with domain logic on the backend
 
 Widgets are **interaction primitives**: step-by-step maths input, interactive graph, code editor,
-labelled image, quiz and table. They know **how to render and collect input**, but they do not know
-**what** to teach, the correct answer, or how to mark it. Subject knowledge stays in backend content
-and checkers (§4.4):
+timeline, map, concept map, labelled image, quiz and table. They know **how to render and collect
+input**, but they do not know **what** to teach, the correct answer, or how to mark it. Domain
+knowledge stays in backend content and checkers (§4.5):
 
 | Concern | Lives in | Example |
 | --- | --- | --- |
 | Widget contract: name, description, `props` schema and `response` schema | Shared `contracts/widgets/*.json` package, versioned and read by both sides | `math.steps` accepts `{prompt, start?}` and returns `{lines: [{latex, mathjson}]}` |
 | Rendering and input capture | Frontend component registered under that contract name | `MathStepsWidget` built on MathLive |
 | Instant local feedback (optional, never authoritative) | Frontend | Compute Engine highlights a line as “not equivalent” while the student types |
-| Subjects, topics, pedagogy and allowed widgets per topic | Backend subject/skill packs | The linear-equations pack allows `math.steps`, `graph.interactive` and `quiz` |
+| Domains, topics, pedagogy and allowed widgets per topic | Backend domain packs (optional; the generic pack covers any topic) | The linear-equations pack allows `math.steps`, `graph.interactive` and `quiz`; the music pack adds `music.keyboard` and `music.notation` |
 | Exercises, answer keys and hints | Backend activity bank | `3x + 5 = 20`, solution `x = 5`, misconception list |
 | Marking and verdicts | Backend checkers | sympy equivalence on each submitted line |
 | Text description of the canvas for the model | Backend, using a per-widget summariser keyed by contract name | `line-2: 3x = 15 (equivalent to line-1)` |
 
-Adding a new subject should mean adding content and possibly a checker, with no frontend change.
+Adding a new topic should need **no code at all**. The generic pack and universal primitives cover
+it. A domain pack is an optional upgrade for depth (rubrics, curated activities, a checker).
 Adding a new kind of interaction means adding one contract, one component and, optionally, one
 summariser. It should not require editing subject code or a `switch` statement.
 
@@ -280,9 +293,13 @@ content/maths/linear-equations.yaml      ← activities reference widget "math.s
 - `protocol.ts` types and Pydantic models are generated from the same JSON Schema files, for
   example with `json-schema-to-typescript` and `datamodel-code-generator`, so the two sides cannot
   drift.
-- **The prompt should include only widgets relevant to the current lesson.** The active subject pack
-  limits which contracts are exposed. This keeps the tool list and prompt short, which reduces
-  latency.
+- **The prompt should include only widgets relevant to the current lesson.** The universal
+  primitives are always available; the active domain pack adds its capability widgets. This keeps
+  the tool list and prompt short, which reduces latency. If the topic changes mid-session, a
+  `load_pack(topic)` tool (or a cheap router before the main model) swaps the pack.
+- **Large data goes by reference, not by value.** Price history, map GeoJSON, model weights and
+  images are fetched by backend tools (`get_dataset`, `find_image`) that return a `data_ref`. The
+  widget props carry the reference, so the model never streams thousands of numbers.
 
 This is the same pattern used by agent UI protocols such as **AG-UI / CopilotKit** frontend tools
 (`useFrontendTool`/`useCopilotAction`) with LangGraph, and by declarative agent-UI specifications such
@@ -291,47 +308,181 @@ vocabulary for canvas and state sync, while keeping the custom audio channel. Ru
 before committing to it. Even without the dependency, the registry pattern provides most of the
 benefit.
 
-### 4.3 Reuse existing interactive components
+### 4.3 An any-topic widget catalogue built from existing components
 
-Replace hand-rolled renderers with mature libraries that expose **state APIs the agent can read and
-write**:
+Students can ask about anything, so the catalogue is organised by **representation**, not by
+subject. There are three tiers:
 
-| Need | Suggested component | Why |
+1. **Universal primitives.** These are always available and cover most topics with no domain code.
+2. **Capability packs.** These are loaded only when a topic needs an execution engine or
+   specialised notation, for example running code, playing music or training a toy network.
+3. **A shared surface.** Widgets sit on it, and the tutor can point at and highlight things while
+   speaking.
+
+Use mature libraries wherever possible. Prefer libraries that have a **declarative, JSON-shaped
+input**, which the model can generate and a schema can validate, and **readable state**, which the
+backend can summarise without screenshots.
+
+**Universal primitives (domain-free)**
+
+| Widget | Suggested component | Student interaction | Typical uses |
+| --- | --- | --- | --- |
+| `card` (rich explainer) | Markdown + KaTeX (already present) + image | Read; tap a term to ask about it | Any introduction or recap |
+| `quiz` / `cloze` / `flashcards` | Existing `QuestionsCanvas`, extended | Choose, type, flip | Any topic |
+| `free_response` | Textarea, or MathLive when maths is detected | Write, explain | Explanations, essays, “why” questions |
+| `table` | Existing `TableCanvas` | Fill cells | Comparisons, data, results |
+| `sort` / `order` / `match` / `categorise` | **dnd-kit** | Drag | Put dynasties in order, match seal species to habitats, group chord types |
+| `timeline` | **vis-timeline** or a lightweight custom component | Place events, scrub, compare spans | History, biographies, evolution, product histories |
+| `map` | **MapLibre GL** or **Leaflet** with GeoJSON (from `data_ref`) | Click regions, place pins, use a time slider | Seal ranges, Chinese dynasty territories, trade routes |
+| `concept_map` / `flow` / `tree` | **React Flow (xyflow)** with **ELK** or **dagre** auto-layout. **Mermaid** for read-only diagrams | Connect nodes, label edges, fill blanks | Food webs, causes and effects, algorithms, org charts, decision trees |
+| `chart` | **Vega-Lite** (a declarative JSON grammar with a published JSON Schema) | Hover, predict the next point, drag a line | Population trends, inflation, loss curves, survey data |
+| `labelled_image` | Curated or licensed asset + hotspot overlay | Drag labels onto hotspots | Seal anatomy, cell structure, instrument parts, artwork analysis |
+| `source` (annotated text) | Text with highlight ranges | Highlight evidence, tag claims | Primary sources in history, poems, contracts, news |
+| `media` | Image, audio and video player with cue points | Listen, watch, answer at cue points | Seal calls, musical excerpts, speeches |
+
+**Capability packs (loaded per topic)**
+
+| Pack | Widgets and components | Why it needs a pack |
 | --- | --- | --- |
-| Shared freeform surface for pointing, ink, highlights and arranging widgets | **tldraw** (custom shapes host widgets; it also has an agent starter template) or **Excalidraw** | Supports “tutor highlights this term”, student sketching, and a spatial canvas instead of tabs. Both have programmatic shape APIs and serialisable state. |
-| Maths input | **MathLive** `<math-field>` | Gives proper maths entry on touch and keyboard, and outputs LaTeX and **MathJSON**. It replaces free-text lines in `WorkingCanvas`. |
-| Maths checking in the browser | **CortexJS Compute Engine** | Provides equivalence and simplification on MathJSON, so steps can be checked instantly without a round trip. |
-| Graphs and geometry | **JSXGraph**, **Mafs** (React) or the **GeoGebra Apps API** | Supports draggable points, sliders and constructions. The agent can specify the board declaratively, and the student’s moves are readable state. |
-| Diagrams (biology, apparatus) | Curated **SVG/image assets with hotspot slots** | The model chooses an asset id and labels instead of generating coordinates. This fixes L3 and improves visual quality. |
-| Flow and structure diagrams | **Mermaid** (or mermaid-to-excalidraw) | Compact text input means fewer tokens. |
-| Chemistry | **Ketcher** / **RDKit.js**, **3Dmol.js** | Supports structure drawing, SMILES checks and 3D viewing. |
-| Simulations | **PhET HTML5** embeds, **Matter.js** | Provides ready-made physics and chemistry interactives. Check the licence for each one. |
-| Code | Keep **CodeMirror + Pyodide** | It already works well. Preload Pyodide when the session starts so the first run is faster. |
+| Coding | **CodeMirror** + **Pyodide** (keep the existing setup and preload it); **sql.js** or **DuckDB-WASM** for SQL; a sandboxed iframe for JS/HTML; **xterm.js** if a real terminal feel is wanted | Code runs and is checked by tests |
+| Maths | **MathLive** input, **CortexJS Compute Engine** (instant browser checks), **JSXGraph** or **Mafs** for interactive graphs and geometry, sympy on the backend | Symbolic equivalence, draggable constructions |
+| Music theory | **abcjs** or **VexFlow** (notation), **Tone.js** (playback and synthesis), a piano or fretboard widget, **tonal** (theory functions for intervals, chords and scales) | Audio playback, ear training, deterministic interval and chord checking |
+| Machine learning | `nn_diagram` (a layer spec rendered with auto-layout), a **TensorFlow Playground**-style trainer in **TF.js**, embedding scatter plots (Vega-Lite), and a confusion matrix | Live training and visualisation of a model’s internal state |
+| Markets and trading | **TradingView lightweight-charts** (candlesticks and indicators; check the attribution terms), a paper-trading simulator with a deterministic backend engine, and a P&L table | Time-series data, simulated orders, risk calculations. Use historical or synthetic data and avoid live financial advice |
+| Sciences | Presets for free-body diagrams, circuits, apparatus and titration curves (§4.4), **Ketcher** / **RDKit.js**, **3Dmol.js**, and **PhET** embeds (check each licence) | Domain-specific geometry and checking |
 
-The existing `free_body` and `graph` scene builders can become **presets** of the generic graph or
-diagram widget instead of separate tools.
+**Shared surface**
 
-### 4.4 Separate exercises, subjects and checking from code
+Use **tldraw** (custom shapes host widgets; check its production licence) or **Excalidraw** as the
+spatial canvas instead of tabs. Its store is serialisable JSON, so the agent can see what is on the
+board and where. It also allows `focus(item_id, element_id)` and `highlight(...)`, so the tutor can
+point at “this arrow” or “the Tang dynasty” while it speaks.
+
+**How the catalogue covers different topics**
+
+| Topic | Representations the tutor might combine |
+| --- | --- |
+| Seals | `labelled_image` (anatomy), `map` (range), `concept_map` (food web), `chart` (population), `media` (calls), `quiz` |
+| Music theory | `music.keyboard` + `music.notation` with playback, ear-training `quiz` with audio, `sort` (order a scale), `table` (chord qualities) |
+| Coding | `code` with tests, `flow` (control flow), `table` (trace variables), `quiz` |
+| History of China | `timeline` (dynasties), `map` (territory over time), `source` (primary documents), `concept_map` (causes of a collapse), `order` |
+| Trading | `market.chart` (candlesticks), `market.sim` (paper trades), `chart` (risk and return), `free_response` (explain a trade), `quiz` |
+| Machine learning | `nn_diagram`, `ml.playground` (train and watch a decision boundary), `chart` (loss curve), `code`, `math.steps` (gradient by hand) |
+
+**Images.** Images are often the most useful visual for non-STEM topics, so they need a clear source
+policy:
+
+- **Curated assets** have pre-annotated hotspot regions. Only these can be used for **marked**
+  label tasks, because the model cannot place hotspots reliably on an image it cannot see.
+- **Licensed search** (for example the Wikimedia Commons API, keeping licence and attribution
+  metadata) and **generated images** are only shown as stimulus. Ask questions about them; do not
+  use them for position-marked labelling.
+
+### 4.4 Generative but schema-safe content
+
+The goal is for the agent to come up with varied scenarios while everything it sends to the UI
+stays valid. The key is to separate what the model may invent from what must be structured.
+
+**Four levels of expressiveness.** Most turns should use levels A and B. Level C covers unusual
+cases, and level D is optional.
+
+| Level | The model writes | Who produces the visual | Safety | Examples |
+| --- | --- | --- | --- | --- |
+| A. Library widget | Typed props for a contract | A library component | Highest | `quiz`, `code`, `timeline`, Vega-Lite `chart`, `map` with GeoJSON `data_ref` |
+| B. Parametric preset | `preset` + `params` | Deterministic backend builder | High | `free_body`, `function_graph`, `circuit`, `nn_diagram(layers=[4,8,3])`, `titration_curve`, `fraction_bar`, `venn`, `piano_scale` |
+| C. Structured scene | Nodes, edges, anchors and relationships (“label A points at B”, “C is right of D”) | Auto-layout engine (ELK or dagre for graphs, a constraint solver for simple scenes) | Medium | A new process flow, an unusual apparatus, a bespoke concept map |
+| D. Sandboxed generated UI | HTML/JS in a sandboxed iframe (MCP Apps style) with a `postMessage` state contract | The model | Lowest | One-off visual demos only. Never marked, and never shown without a policy check |
+
+The model should **never write raw coordinates**. Level C replaces `draw_labelled_diagram` and
+fixes L3: the model describes *what* is connected to *what*, and the layout engine decides *where*.
+The existing [scenes.py](./backend/src/agent/scenes.py) builders become the first level-B presets
+in a registry. Each preset is one Python file with a Pydantic params model, a `build()` function and,
+optionally, a checker:
+
+```text
+backend/src/agent/presets/free_body.py   ← Params, build(params) -> (elements, answer_key)
+backend/src/agent/presets/nn_diagram.py
+backend/src/agent/presets/piano_scale.py
+```
+
+**Separate scenario, structure and facts.**
+
+| Part | Who produces it | Freedom |
+| --- | --- | --- |
+| **Scenario** (narrative, characters, framing, such as “you run a fishing boat tracking seal sightings” or “you are a Song-dynasty merchant”) | The model, freely | Full. Nothing renders or marks from this text |
+| **Structure** (which widget or preset, and which representation) | The model, chosen from the allowed contracts | Constrained by the schema |
+| **Facts, numbers and answers** | The backend: sampled parameters with a seeded RNG, computed answers (sympy, tonal, a trading engine), retrieved and cited facts, curated datasets | None. The model never writes the authoritative answer key |
+
+**A checker for each kind of answer.** Not every topic has a deterministic answer, so match the
+checker to the kind of answer and tell the model how confident the verdict is:
+
+| Answer kind | Checker | Confidence |
+| --- | --- | --- |
+| Exact, set, order or match | String or set comparison, sequence comparison (timelines, sorting) | Deterministic |
+| Numeric or symbolic | Numeric tolerance, pint units, sympy or Compute Engine equivalence | Deterministic |
+| Executable | Python/SQL tests, music-theory functions, simulator results | Deterministic |
+| Factual recall | Comparison with a **retrieved, cited** source, not the model’s memory | High, with a citation |
+| Open explanation or argument | LLM judge with an explicit rubric from the pack or activity | Advisory. Shown as feedback, not a hard tick |
+
+**Making schemas hard to break.**
+
+1. **Strict tool schemas or structured output**, with a discriminated union on `widget` or
+   `preset`. Pydantic and TypeScript types come from one JSON Schema source (§4.2).
+2. **Validate, then repair.** On a validation error, return the compact error as the
+   `ToolMessage` and allow one retry. `plot_graph` already does this for expressions; apply it to
+   every tool.
+3. **Check meaning, not just shape.** Before anything is streamed: expressions parse, data refs
+   resolve, IDs are unique, labels fit and do not collide, answers can be computed, and facts that
+   need a citation have one.
+4. **Degrade safely.** If the props are still invalid after the retry, show the same content as a
+   `card` or `free_response`. The lesson continues and the widget failure is logged.
+5. **Version the contracts.** Unknown widget names render a generic “unsupported widget” card
+   instead of breaking the canvas.
+
+**Avoiding repetition.**
+
+- **Track variety.** Add `recent_activities: [(widget|preset, representation, scenario_theme,
+  param_hash)]` to `TutorState` and include a short “avoid repeating” line in the canvas summary.
+- **Rotate representations.** For the same objective, alternate between explain, predict, sort,
+  label, compute, critique (“spot the mistake”), create and teach-back. The policy node (§4.5)
+  suggests the next one, so the variety supports learning instead of being random.
+- **Use scenario seeds.** The backend picks a seed theme (a student interest, a place, a period, a
+  job) and the model writes the scenario around it.
+- **Let the backend sample parameters.** Numbers, datasets and examples come from the backend
+  under constraints, so two exercises are never secretly the same.
+
+**No screenshots.** Every widget reports **semantic state**: what was dragged where, the order
+chosen, the cells filled, code and run output, the notes played, the trades placed, and the
+surface’s shape graph. Backend summarisers turn this into short text for the model. If freehand ink
+is ever needed, use stroke recognition (handwriting or shape recognition) to produce structured
+data, not images.
+
+### 4.5 Separate exercises, domains and checking from code
 
 1. **Activity bank as data.** Store versioned activity files such as
-   `content/maths/linear-equations/*.yaml`, each containing `{objective, widget, props, solution,
-   checker, hints[ladder], misconceptions[]}`, and validate them against the widget registry in
-   CI. Add an `find_activity(topic, level, objective)` tool, and keep `generate_activity` as a
-   fallback whose output must pass the same checker before it is shown.
-2. **Subject and skill packs.** Move the “subject playbooks” out of `BASE_PROMPT` into small packs
-   that are loaded for the active topic only. Each pack contains prompt fragments, allowed widgets
-   and rubrics. This makes the static prompt shorter and stable, which helps caching.
-3. **Deterministic checkers registry.** Use `checker: algebra_equivalent | numeric_tolerance |
-   units | set_match | python_tests | exact`. Backend checkers can use sympy or pint, and frontend
-   checkers can use Compute Engine. The agent receives **verdicts** (“line-3: not equivalent to
-   line-2; sign error likely”) instead of `expected` vs `student` strings. This satisfies FR-04 and
-   reduces the model’s reasoning work.
-4. **Lesson state in the graph.** Add `objective`, `stage`, `hint_level`, `misconceptions` and
-   `evidence[]` to `TutorState`, with a small policy node that chooses the next move (elicit,
-   probe, scaffold or verify). This puts the spec’s teaching loop in code instead of relying only on
-   the prompt.
+   `content/maths/linear-equations/*.yaml` or `content/music/intervals/*.yaml`, each containing
+   `{objective, widget|preset, props, solution, checker, hints[ladder], misconceptions[]}`, and
+   validate them against the widget and preset registry in CI. Add a
+   `find_activity(topic, level, objective)` tool. For topics with no bank entries, which will be
+   most open-ended requests, generation is the normal path. Its output must still pass the same
+   schema validation and checker rules (§4.4) before it is shown.
+2. **Domain packs.** Move the “subject playbooks” out of `BASE_PROMPT` into small packs that are
+   loaded for the active topic only. A **generic pack** applies to every topic and contains the
+   teaching loop, universal primitives and rubric-judge guidance. Optional domain packs (coding,
+   maths, music, ML, markets, history, sciences) add prompt fragments, capability widgets, presets,
+   rubrics and checkers. This makes the static prompt shorter and stable, which helps caching.
+3. **Checkers registry.** Use `checker: exact | set_match | order_match | numeric_tolerance |
+   units | algebra_equivalent | python_tests | sql_result | music_theory | cited_fact |
+   rubric_judge`. Backend checkers can use sympy, pint or tonal, and frontend checkers can use
+   Compute Engine. The agent receives **verdicts with confidence** (“line-3: not equivalent to
+   line-2; sign error likely”, “order: Tang and Song swapped”) instead of `expected` vs `student`
+   strings. This satisfies FR-04 and reduces the model’s reasoning work.
+4. **Lesson state in the graph.** Add `objective`, `stage`, `hint_level`, `misconceptions`,
+   `evidence[]` and `recent_activities[]` to `TutorState`, with a small policy node that chooses the
+   next move (elicit, probe, scaffold or verify) and the next representation. This puts the spec’s
+   teaching loop in code instead of relying only on the prompt.
 
-### 4.5 Latency architecture changes
+### 4.6 Latency architecture changes
 
 Ordered by expected improvement relative to effort. Items 3, 4 and 7, plus the speak-first part
 of item 2, were done in the streaming pass (§6). The remaining items are still open.
@@ -382,7 +533,7 @@ of item 2, were done in the streaming pass (§6). The remaining items are still 
    choices. The talker and thinker split from item 2 fits this model naturally, with the realtime
    model as the talker and LangGraph as the thinker.
 
-### 4.6 Smaller fixes
+### 4.7 Smaller fixes
 
 - Truncate the stored AI message on barge-in to the sentences that were played (§2.3).
 - Add a `session.resume{thread_id}` path for FR-05.2.
@@ -396,12 +547,13 @@ of item 2, were done in the streaming pass (§6). The remaining items are still 
 
 | Phase | Scope | Outcome |
 | --- | --- | --- |
-| 0 — Measure (½ day) | Turn timing telemetry in the app (§4.5.1) | Ongoing p50/p90 time to first audio. §6 has a one-off baseline |
+| 0 — Measure (½ day) | Turn timing telemetry in the app (§4.6.1) | Ongoing p50/p90 time to first audio. §6 has a one-off baseline |
 | 1 — Quick latency wins | ✅ **Done (§6):** speak-before-tools prompt, pre-connected streaming synthesizers, queue-decoupled pipeline, canvas out of the system prompt, binary audio, 20 ms mic frames. **Remaining:** reasoning effort, in-process graph (~0.5 s), STT endpoint timeout | Canvas-turn first audio went from 5.6–7.3 s to 2.7–5.5 s |
-| 2 — Widget contracts (3–5 days) | Shared JSON Schema contracts, generic `show_widget`, generated TS/Pydantic types, backend summarisers, per-lesson filtering; port the five existing widgets | Add interaction types without touching subject code, and add subjects without touching the frontend |
-| 3 — Content and checking (1 week) | Activity bank schema, `find_activity`, checkers (sympy + Compute Engine), lesson state and hint ladder for the MVP linear-equations lesson | Meets FR-04 and SPEC §7 |
-| 4 — Richer components | MathLive steps, JSXGraph/Mafs graphs, asset-based diagrams, optional tldraw surface | Better interactivity and fewer LLM tokens per visual |
-| 5 — Streaming spike | Single-process gateway, `gpt-realtime` / Voice Live. Text-stream TTS was already tested and rejected for MAI-Voice-2 (§6) | Decision recorded against the latency budget |
+| 2 — Widget contracts (3–5 days) | ✅ **Done (§7).** Shared JSON Schema contracts, typed `show_<widget>` tools generated from one registry, generated TS types, backend summarisers, pack-based filtering, validate-and-repair, safe fallback; the five existing widgets ported and the `Subject` literal replaced with an open topic string | Add interaction types without touching domain code, and teach any topic without touching the frontend |
+| 3 — Universal primitives (1 week) | ✅ **Mostly done (§7):** `card`, `order`/`categorise`/`match`, `timeline`, `concept_map` (React Flow + ELK), Vega-Lite `chart`, `free_response`; generic prompt and domain packs. **Remaining:** `map`, `media`, labelled images, `data_ref` tools | Non-STEM topics (seals, history, trading basics) get real visuals, not only voice and a quiz |
+| 4 — Generation and checking (1 week) | ✅ **Partly done (§7):** preset registry (`function_graph`, `free_body`, `neural_network`, `shapes`), checkers registry (exact, numeric, sympy algebra and step equivalence, order), automatic marks, variety tracking. **Remaining:** backend-sampled parameters, cited-fact and rubric-judge checkers, lesson state and hint ladder | Meets FR-04 for checkable answers; L3 fixed for presets and concept maps; less repetition |
+| 5 — Capability packs | Maths (MathLive, JSXGraph/Mafs), music (abcjs/VexFlow + Tone.js + tonal), ML (`nn_diagram`, TF.js playground), markets (lightweight-charts + paper-trading sim), coding extras (SQL); optional tldraw surface with `focus`/`highlight` | Depth for each domain without growing the base prompt |
+| 6 — Streaming spike | Single-process gateway, `gpt-realtime` / Voice Live. Text-stream TTS was already tested and rejected for MAI-Voice-2 (§6) | Decision recorded against the latency budget |
 
 ---
 
@@ -433,9 +585,35 @@ Measurements and remaining options:
   Streaming text input to TTS (`TextStream`) was slower with this voice (1.3–1.8 s), so the
   pipeline keeps sentence-level requests.
 - Agent Server overhead before the first event is about 0.5 s compared with running the graph
-  in-process (§4.5.5).
+  in-process (§4.6.5).
 - With default reasoning, the model reaches its first text token in about 0.5–1.0 s. Setting
   `reasoning.effort` to `low` gave about 0.5 s on the second request. `minimal` is not supported
   by this deployment.
-- Diagram turns are still slow because the model writes coordinates (L3). Asset-based diagrams
-  (§4.3) address this.
+- Diagram turns are still slow because the model writes coordinates (L3). Presets, structured
+  scenes with auto-layout, and curated assets (§4.3–4.4) address this.
+
+---
+
+## 7. Implemented: any-topic widget pass
+
+This pass implements phase 2 and most of phases 3–4 from §5.
+
+| Area | Change |
+| --- | --- |
+| Contracts | Each widget in [widgets/](./backend/src/agent/widgets/) declares Pydantic `args` (model-facing, including answers), `props` (public) and `response` models. [export_contracts.py](./backend/scripts/export_contracts.py) writes [contracts/widgets.schema.json](./contracts/widgets.schema.json), and `npm run contracts` generates `frontend/src/lib/widgets.gen.ts`. A unit test fails on schema drift, and `tsc` fails if a widget has no renderer in `registry.ts`. |
+| Tools | One typed `show_<widget>` tool per contract is generated from the registry (typed tools gave better arguments than one generic `show_widget`). Items are `{id, widget, title, topic, props}`; `topic` is free text, so the `Subject` literal is gone. Answer keys and descriptions stay on the server. |
+| Widgets | Ported: `working`, `questions`, `table`, `diagram`, `code`. New: `card`, `free_response`, `order`, `categorise`, `match` (dnd-kit and click-to-choose), `timeline` (scaled explore mode, or order mode with dates hidden), `concept_map` (React Flow + ELK auto-layout, hidden node or edge labels), `chart` (the backend compiles a small typed spec into Vega-Lite). |
+| Presets | `diagram` takes a discriminated `preset`: `function_graph`, `free_body`, `neural_network` (new) and `shapes` (the old coordinate-based diagram, now a last resort). Scenes are linted for bounds and overlapping slots. |
+| Schema safety | Pydantic errors and semantic errors (answer not among options, edges to unknown nodes, unparseable maths) return to the model for one retry; a second failure shows a `card` instead. Client responses are validated against the response contract before they are summarised. |
+| Checking | [checkers.py](./backend/src/agent/checkers.py): exact with alternatives and a spelling allowance, numeric tolerance, sympy algebraic equivalence, step-by-step equivalence for `working` (`equation` set), and order matching. sympy input is restricted to maths characters and known names, with no builtins. `mark_work` applies the verdicts automatically; the model adds hints and comments. |
+| Packs and prompt | The system prompt is subject-agnostic and chooses widgets by representation. [packs.py](./backend/src/agent/packs.py) holds optional guidance for maths, sciences, coding, machine learning, history, music, markets, nature and languages; `show_code` is hidden until the coding pack is loaded. Pack guidance goes in the trailing `<canvas_state>` message, so the system prompt stays cacheable. |
+| Variety | [variety.py](./backend/src/agent/variety.py) records recent activities and adds lesson notes suggesting unused representations and a scenario seed. |
+
+Live checks against the deployment: seals, Chinese dynasties, neural networks, a price chart,
+chords and Python each produced the expected widgets with no schema errors. Order and working
+submissions received correct automatic marks.
+
+Still open: `map`, `media` and curated labelled-image widgets; `data_ref` tools for large data;
+backend-sampled parameters; cited-fact and rubric-judge checkers; lesson state and hint ladder;
+the tldraw surface with `focus`/`highlight`; music, ML-playground and market-simulator capability
+widgets. `load_packs` adds one model round trip the first time a domain is used.

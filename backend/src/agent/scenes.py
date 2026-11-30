@@ -166,6 +166,72 @@ def build_graph_scene(
     return elements
 
 
+def build_network_scene(layers: list[dict[str, Any]]) -> tuple[list[Element], dict[str, str]]:
+    """A layered neural network: nodes per layer, all-to-all connections, layer labels.
+
+    Layers with more than 7 neurons show 6 and an ellipsis. Hidden layer labels
+    become slots. Returns the elements and an answer key for the slots.
+    """
+    if len(layers) < 2:
+        raise ValueError("A network needs at least two layers.")
+    max_shown, margin_x, top, bottom = 7, 12.0, 6.0, 56.0
+    columns: list[list[tuple[float, float]]] = []
+    elements: list[Element] = []
+    for index, layer in enumerate(layers):
+        size = int(layer["size"])
+        shown = size if size <= max_shown else max_shown - 1
+        x = margin_x + index * (VIEW_WIDTH - 2 * margin_x) / (len(layers) - 1)
+        gap = min(7.0, (bottom - top) / max(shown, 1))
+        start = (top + bottom) / 2 - gap * (shown - 1) / 2
+        columns.append([(round(x, 2), round(start + i * gap, 2)) for i in range(shown)])
+
+    for left, right in zip(columns, columns[1:], strict=False):
+        for x1, y1 in left:
+            for x2, y2 in right:
+                elements.append({"kind": "line", "x": x1, "y": y1, "x2": x2, "y2": y2, "stroke": "grid"})
+
+    palette = ["primary", "accent", "accent", "success"]
+    answer_key: dict[str, str] = {}
+    for index, (layer, nodes) in enumerate(zip(layers, columns, strict=True)):
+        fill = palette[0] if index == 0 else palette[3] if index == len(layers) - 1 else palette[1]
+        radius = 2.2 if len(nodes) <= 5 else 1.8
+        for x, y in nodes:
+            elements.append({"kind": "circle", "x": x, "y": y, "r": radius, "fill": fill})
+        x = nodes[0][0]
+        if int(layer["size"]) > len(nodes):
+            elements.append({"kind": "text", "x": x, "y": nodes[-1][1] + 4, "text": f"⋮ {layer['size']}", "size": 2.4, "anchor": "middle"})
+        label = layer.get("label") or ""
+        if layer.get("hidden") and label:
+            slot_id = f"layer-{index + 1}"
+            answer_key[slot_id] = label
+            elements.append({"kind": "slot", "id": slot_id, "x": x, "y": 64})
+        elif label:
+            elements.append({"kind": "text", "x": x, "y": 64, "text": label, "size": 2.6, "anchor": "middle"})
+    return elements, answer_key
+
+
+def lint_scene(elements: list[Element], check_overlap: bool = True) -> None:
+    """Reject scenes the student could not use: off-canvas elements or overlapping label slots."""
+    tolerance = 5.0
+    for element in elements:
+        xs = [element.get("x"), element.get("x2"), *[p[0] for p in element.get("points") or []]]
+        ys = [element.get("y"), element.get("y2"), *[p[1] for p in element.get("points") or []]]
+        if any(x is not None and not -tolerance <= x <= VIEW_WIDTH + tolerance for x in xs) or any(
+            y is not None and not -tolerance <= y <= VIEW_HEIGHT + tolerance for y in ys
+        ):
+            raise ValueError(f"A {element['kind']} lies outside the {VIEW_WIDTH:g} x {VIEW_HEIGHT:g} canvas.")
+    slots = [e for e in elements if e["kind"] == "slot"]
+    ids = [slot.get("id") for slot in slots]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Label slot ids must be unique.")
+    if not check_overlap:
+        return
+    for i, a in enumerate(slots):
+        for b in slots[i + 1 :]:
+            if abs(a["x"] - b["x"]) < 14 and abs(a["y"] - b["y"]) < 4:
+                raise ValueError(f"Label slots {a['id']} and {b['id']} overlap; move them further apart.")
+
+
 def build_free_body_scene(
     forces: list[dict[str, Any]], body_label: str, incline_deg: float
 ) -> tuple[list[Element], dict[str, str]]:

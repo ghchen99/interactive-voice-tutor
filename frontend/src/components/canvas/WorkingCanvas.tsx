@@ -1,20 +1,16 @@
 import { PlusIcon, Trash2Icon } from "lucide-react"
 import { useRef } from "react"
 
+import type { WidgetViewProps } from "@/components/canvas/widget-types"
 import { MarkComment, MarkIndicator } from "@/components/canvas/MarkIndicator"
 import { MathPreview, MathText } from "@/components/MathText"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import type { WorkingItem } from "@/lib/protocol"
-
-interface Props {
-  item: WorkingItem
-  lines: string[]
-  onChange: (lines: string[]) => void
-}
 
 /** One line per step; marks target `line-<n>` counting non-empty lines like the backend. */
-export function WorkingCanvas({ item, lines, onChange }: Props) {
+export function WorkingCanvas({ item, response, onChange: send }: WidgetViewProps<"working">) {
+  const lines = response?.lines ?? []
+  const onChange = (next: string[]) => send({ lines: next })
   const inputs = useRef<(HTMLInputElement | null)[]>([])
   const rows = lines.length ? lines : [""]
   const stepNumbers = rows.reduce<(number | null)[]>((steps, line) => {
@@ -32,7 +28,7 @@ export function WorkingCanvas({ item, lines, onChange }: Props) {
   return (
     <div className="space-y-4">
       <div className="rounded-lg bg-muted/60 px-4 py-3 text-base">
-        <MathText text={item.spec.prompt} />
+        <MathText text={item.props.prompt} />
       </div>
       <ol className="space-y-2">
         {rows.map((line, index) => {

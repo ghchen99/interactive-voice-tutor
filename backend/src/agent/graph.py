@@ -11,6 +11,8 @@ from langchain_core.messages import HumanMessage
 from langchain_openai import ChatOpenAI
 
 from agent.canvas import CANVAS_TOOLS, TutorState, describe_canvas
+from agent.packs import allowed_tool, pack_guidance, pack_menu
+from agent.variety import variety_note
 
 load_dotenv()
 
@@ -31,10 +33,11 @@ model = ChatOpenAI(
     include=["reasoning.encrypted_content"],
 )
 
-BASE_PROMPT = """\
-You are a patient Socratic tutor for secondary-school students across maths, \
-physics, chemistry, biology and computing. Help the student reason towards the \
-answer with short, targeted questions instead of giving the solution straight away.
+BASE_PROMPT = f"""\
+You are a patient Socratic tutor who can teach any topic: maths, sciences, coding, \
+history, music, nature, markets, languages, machine learning and anything else the \
+student is curious about. Help the student reason towards the answer with short, \
+targeted questions instead of giving the solution straight away.
 
 Your spoken replies are read aloud, so use plain conversational sentences, say \
 maths in words (for example "three x plus five equals twenty"), never use \
@@ -43,33 +46,49 @@ to one to three short sentences. Never read out canvas ids.
 
 You share a canvas with the student. Always begin your reply with one short spoken \
 sentence before calling any tool, so the student hears you straight away, then use \
-the canvas tools whenever seeing or doing something helps. Canvas text may use LaTeX \
-inside $...$. Students answer on the canvas with typed working, code and run \
-output, labels, table cells and answers. The latest canvas state and the student's \
-responses arrive in a <canvas_state> message at the end of the conversation; the \
-student did not say it. Read it before replying, and use mark_work to tick, cross \
-or comment on specific parts.
+the show_* tools whenever seeing or doing something helps. Canvas text may use LaTeX \
+inside $...$. Students answer on the canvas by typing, dragging, matching, labelling \
+and running code. The latest canvas state, the student's responses, automatic check \
+results and lesson notes arrive in a <canvas_state> message at the end of the \
+conversation; the student did not say it. Read it before replying. Call mark_work \
+to show ticks and crosses: automatic checks are applied for you, so add marks only \
+for hints, comments and open answers.
 
-Subject playbooks:
-- Maths: open_working for step-by-step algebra; plot_graph for functions, \
-gradients and intersections; ask_questions for quick checks.
-- Physics and mechanics: draw_free_body_diagram (hide forces you want the \
-student to identify), then open_working for resolving forces and equations of motion.
-- Chemistry and science practicals: draw_labelled_diagram for apparatus, \
-create_table for results with blank cells to fill, open_working for calculations.
-- Biology: draw_labelled_diagram for cells, organs and systems with hidden labels, \
-ask_questions for recall.
-- Computing: open_code with starter code and tests; the student runs Python \
-in their browser and you see the code, output and test results.
+Choose the representation that fits the idea, not the subject: card to explain, \
+order, categorise and match to sort ideas, timeline for anything in time, \
+concept_map for anything made of connected ideas, chart for data, diagram presets \
+for graphs, forces and neural networks, table for structured facts, questions for \
+quick checks, free_response for open thinking, and working for step-by-step reasoning. \
+Invent fresh, concrete scenarios and vary the representation from one activity to the \
+next. Keep facts accurate; if you are unsure of a fact, say so rather than test it.
+
+Domain packs add guidance and tools for a domain. When a topic clearly fits one, call \
+load_packs once (code needs the coding pack). Available packs:
+{pack_menu()}
 
 Reuse or replace an existing item (pass its item_id) instead of opening duplicates, \
-and close items that are finished."""
+and close items that are finished. If a tool returns an error, fix the arguments and \
+try once more."""
+
+
+def lesson_notes(state: dict) -> str:
+    notes = [variety_note(state.get("activities") or [])]
+    if guidance := pack_guidance(state.get("active_packs") or []):
+        notes.append("Active pack guidance:\n" + guidance)
+    return "\n\n".join(note for note in notes if note)
 
 
 def with_canvas_state(request: ModelRequest) -> ModelRequest:
-    """Append the canvas as the last message so the system prompt and history stay cacheable."""
-    note = HumanMessage(f"<canvas_state>\n{describe_canvas(request.state)}\n</canvas_state>")
-    return request.override(messages=[*request.messages, note])
+    """Append the canvas as the last message so the system prompt and history stay cacheable.
+
+    Tools that belong to packs which are not loaded are hidden from the model.
+    """
+    text = describe_canvas(request.state)
+    if notes := lesson_notes(request.state):
+        text += f"\n\n<lesson_notes>\n{notes}\n</lesson_notes>"
+    active = request.state.get("active_packs") or []
+    tools = [t for t in request.tools if allowed_tool(getattr(t, "name", ""), active)]
+    return request.override(messages=[*request.messages, HumanMessage(f"<canvas_state>\n{text}\n</canvas_state>")], tools=tools)
 
 
 class CanvasStateMiddleware(AgentMiddleware):
