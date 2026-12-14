@@ -54,11 +54,11 @@ flowchart LR
 | Stage | Implementation |
 | --- | --- |
 | Capture | An AudioWorklet batches 20 ms frames, downsampled to 16 kHz PCM16 and sent as binary WebSocket frames ([audio.ts](./frontend/src/lib/audio.ts)). |
-| Recognition | Azure Speech continuous recognition over a push stream ([stt.py](./backend/src/voice/stt.py)). Partials trigger barge-in; finals start a turn. |
+| Recognition | Azure Speech continuous recognition over a push stream ([stt.py](./backend/src/voice/stt.py)). Partials pause playback; ~300 ms of speech, 2+ words or a non-empty final confirm the barge-in, otherwise playback resumes within ~800 ms ([interruptions.py](./backend/src/voice/interruptions.py)). Finals start a turn. |
 | Agent | [agent_client.py](./backend/src/voice/agent_client.py) streams `messages-tuple` + `custom` events with `multitask_strategy="interrupt"`, splits sentences as tokens arrive, and flushes text when a tool call or new model call starts. The prompt asks for one spoken sentence before any tool call. |
 | Synthesis | Two pre-connected MAI-Voice-2 synthesizers ([tts.py](./backend/src/voice/tts.py)) synthesize sentence N+1 while N plays, streaming 100 ms PCM chunks via `AudioDataStream`. Each chunk is copied out of the SDK's read buffer before the next read. |
-| Pipeline | [session.py](./backend/src/voice/session.py) decouples agent tokens, per-sentence synthesis and an ordered sender with `asyncio.Queue`s. Cancelling a turn stops synthesizers and waits for worker threads. |
-| Playback | A playback AudioWorklet keeps one continuous sample queue and resamples 24 kHz to the device rate with state carried across chunks, so chunk boundaries are seamless. It reports idle when drained and supports `clear` on barge-in. |
+| Pipeline | [session.py](./backend/src/voice/session.py) decouples agent tokens, per-sentence synthesis and an ordered sender with `asyncio.Queue`s. Cancelling a turn stops synthesizers and waits for worker threads. It also estimates when each sentence plays in the browser, so a confirmed barge-in prefixes the next turn with an `<interrupted>` note listing what the student heard. |
+| Playback | A playback AudioWorklet keeps one continuous sample queue and resamples 24 kHz to the device rate with state carried across chunks, so chunk boundaries are seamless. It reports idle when drained, supports `pause`/`resume` (holding the queue) while a barge-in is confirmed, and `clear` once it is. |
 | Prompt caching | The system prompt is static; canvas state, checker verdicts and lesson notes are appended as a trailing `<canvas_state>` message. |
 
 Measured first-audio latency (typed turns against live services): about 2.7–3.1 s for a canvas

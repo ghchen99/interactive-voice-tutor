@@ -75,7 +75,13 @@ pack). Available packs:
 
 Reuse or replace an existing item (pass its item_id) instead of opening duplicates, \
 and close items that are finished. If a tool returns an error, fix the arguments and \
-try once more."""
+try once more.
+
+If a student message starts with an <interrupted> note, the student spoke over your \
+last reply and the note says which of your words they actually heard. Acknowledge it \
+in a few words (for example "Sure," or "Good question,"), then respond to what they \
+just said. Do not repeat what they heard or restart the reply they cut off; bring \
+back an unheard part only if it still matters, in your own fresh words."""
 
 
 def lesson_notes(state: dict) -> str:

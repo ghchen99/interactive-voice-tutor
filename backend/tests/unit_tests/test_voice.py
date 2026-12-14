@@ -1,7 +1,13 @@
 import asyncio
+import json
+import time
 from types import SimpleNamespace
 
+import pytest
+
+from voice import session as voice_session
 from voice.agent_client import TutorAgent, content_text, split_sentences
+from voice.interruptions import Playback
 
 
 def test_split_sentences_keeps_incomplete_tail() -> None:
@@ -87,3 +93,88 @@ def test_synthesizer_stream_copies_each_chunk(monkeypatch) -> None:
     chunks: list[bytes] = []
     synthesizer.stream("hello", chunks.append)
     assert b"".join(chunks) == audio
+
+
+def test_playback_split_accounts_for_pause() -> None:
+    playback = Playback(sentences=["One.", "Two.", "Three."])
+    playback.play(0, 1.0, now=10.0)
+    playback.play(1, 1.0, now=10.1)  # Queued behind sentence one, so it starts at 11.
+    playback.paused(10.5, 12.5)  # Sentence two now starts at 13.
+    assert playback.split(12.0) == (["One."], ["Two.", "Three."])
+    assert playback.split(13.5) == (["One.", "Two."], ["Three."])
+    assert playback.audible(13.9) and not playback.audible(14.5)
+
+
+class _FakeSocket:
+    def __init__(self) -> None:
+        self.sent: list[dict] = []
+
+    async def send_text(self, text: str) -> None:
+        self.sent.append(json.loads(text))
+
+
+def _session(monkeypatch) -> tuple[voice_session.VoiceSession, _FakeSocket, list[str]]:
+    monkeypatch.setattr(voice_session, "tts_config", lambda _settings: None)
+    monkeypatch.setattr(voice_session, "Synthesizer", lambda _config: object())
+    monkeypatch.setattr(voice_session, "RESUME_AFTER_S", 0.05)
+    socket = _FakeSocket()
+    session = voice_session.VoiceSession(socket, SimpleNamespace(), SimpleNamespace())  # type: ignore[arg-type]
+    prompts: list[str] = []
+
+    async def speaking_turn(_turn_id: int, prompt: str, reply: Playback) -> None:
+        # The tutor has said its first sentence and is still generating the second.
+        prompts.append(prompt)
+        reply.sentences += ["Plants make sugar from light.", "What do roots do?"]
+        reply.play(0, 2.0, time.monotonic())
+        await asyncio.sleep(60)
+
+    session._tutor_turn = speaking_turn  # type: ignore[method-assign]
+    return session, socket, prompts
+
+
+def _types(socket: _FakeSocket) -> list[str]:
+    return [message["type"] for message in socket.sent]
+
+
+def test_short_noise_pauses_then_resumes(monkeypatch) -> None:
+    async def scenario() -> None:
+        session, socket, _ = _session(monkeypatch)
+        await session._student_turn("What is photosynthesis?")
+        await asyncio.sleep(0)
+        await session._on_partial("hm")
+        await asyncio.sleep(0.1)
+        assert _types(socket) == ["transcript.final", "tutor.pause", "tutor.resume"]
+        assert session._turn is not None and not session._turn.done()
+        session._turn.cancel()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("partial", ["wait what", "wait"])
+def test_confirmed_barge_in_cancels_and_tells_the_tutor(monkeypatch, partial: str) -> None:
+    async def scenario() -> None:
+        session, socket, prompts = _session(monkeypatch)
+        monkeypatch.setattr(voice_session, "CONFIRM_AFTER_S", 0.01)
+        await session._student_turn("What is photosynthesis?")
+        await asyncio.sleep(0)
+        first_turn = session._turn
+        await session._on_partial(partial)
+        if partial == "wait":  # One word: confirmed only once speech continues.
+            assert _types(socket)[-1] == "tutor.pause"
+            await asyncio.sleep(0.02)
+            await session._on_partial(partial)
+        assert _types(socket)[-2:] == ["tutor.pause", "tutor.interrupted"]
+        assert first_turn is not None and first_turn.cancelled()
+
+        await session._on_final("Wait, what about roots?")
+        await asyncio.sleep(0)
+        assert socket.sent[-1] == {"type": "transcript.final", "text": "Wait, what about roots?", "turn_id": 2}
+        assert prompts[1] == (
+            "<interrupted>\nYou were cut off mid-reply.\n"
+            'The student heard: "Plants make sugar from light."\n'
+            'They did not hear: "What do roots do?"\n</interrupted>\n\nWait, what about roots?'
+        )
+        assert session._turn is not None
+        session._turn.cancel()
+
+    asyncio.run(scenario())

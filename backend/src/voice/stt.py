@@ -53,8 +53,11 @@ class StreamingRecognizer:
             self._on_event(("partial", evt.result.text))
 
     def _handle_recognized(self, evt: speechsdk.SpeechRecognitionEventArgs) -> None:
-        if evt.result.reason == speechsdk.ResultReason.RecognizedSpeech and evt.result.text:
-            self._on_event(("final", evt.result.text))
+        # An empty final (noise, a cough) still ends the utterance, which can resume paused playback.
+        if evt.result.reason == speechsdk.ResultReason.RecognizedSpeech:
+            self._on_event(("final", evt.result.text or ""))
+        elif evt.result.reason == speechsdk.ResultReason.NoMatch:
+            self._on_event(("final", ""))
 
     def _handle_canceled(
         self, evt: speechsdk.SpeechRecognitionCanceledEventArgs

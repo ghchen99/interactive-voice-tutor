@@ -102,6 +102,10 @@ class Playback extends AudioWorkletProcessor {
     this.reset()
     this.port.onmessage = ({ data }) => {
       if (data.type === "clear") return this.reset()
+      if (data.type === "pause" || data.type === "resume") {
+        this.paused = data.type === "pause"
+        return
+      }
       this.chunks.push(data.samples)
       this.step = data.rate / sampleRate
       this.lastId = data.id
@@ -116,6 +120,7 @@ class Playback extends AudioWorkletProcessor {
     this.frac = 1
     this.step = 0.5
     this.active = false
+    this.paused = false
   }
   pull() {
     while (this.chunks.length) {
@@ -128,6 +133,11 @@ class Playback extends AudioWorkletProcessor {
   }
   process(_inputs, outputs) {
     const out = outputs[0][0]
+    if (this.paused) {
+      // Hold the queue (and the resampler state) so playback resumes exactly where it stopped.
+      out.fill(0)
+      return true
+    }
     for (let i = 0; i < out.length; i++) {
       while (this.frac >= 1) {
         const sample = this.pull()
@@ -187,6 +197,15 @@ export class PcmPlayer {
     const id = ++this.lastId
     this.queued = true
     void this.ready.then(() => this.node?.port.postMessage({ samples, rate: sampleRate, id }, [samples.buffer]))
+  }
+
+  /** Hold playback without dropping queued audio, e.g. while a possible barge-in is confirmed. */
+  pause() {
+    void this.ready.then(() => this.node?.port.postMessage({ type: "pause" }))
+  }
+
+  resume() {
+    void this.ready.then(() => this.node?.port.postMessage({ type: "resume" }))
   }
 
   stop() {
