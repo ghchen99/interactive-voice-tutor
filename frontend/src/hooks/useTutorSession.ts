@@ -124,6 +124,8 @@ export function useTutorSession() {
   const player = useRef<PcmPlayer | null>(null)
   const outputRate = useRef(24_000)
   const cancelledTurns = useRef(new Set<number>())
+  const latestTurn = useRef(0)
+  const paused = useRef(false)
   const pendingResponses = useRef(new Map<string, CanvasResponse>())
   const flushTimer = useRef<number | undefined>(undefined)
   const levelListeners = useRef(new Set<(level: number) => void>())
@@ -192,6 +194,10 @@ export function useTutorSession() {
         dispatch({ type: "partial", text: message.text })
         break
       case "transcript.final":
+        // A new student turn makes any earlier reply still playing obsolete.
+        latestTurn.current = message.turn_id
+        paused.current = false
+        player.current?.stop()
         dispatch({ type: "student", turnId: message.turn_id, text: message.text })
         dispatch({ type: "status", status: "thinking" })
         break
@@ -203,8 +209,19 @@ export function useTutorSession() {
       case "tutor.done":
         if (!player.current?.playing) dispatch({ type: "status", status: "listening" })
         break
+      case "tutor.pause":
+        paused.current = true
+        player.current?.pause()
+        dispatch({ type: "status", status: "listening" })
+        break
+      case "tutor.resume":
+        paused.current = false
+        player.current?.resume()
+        if (player.current?.playing) dispatch({ type: "status", status: "speaking" })
+        break
       case "tutor.interrupted":
         cancelledTurns.current.add(message.turn_id)
+        paused.current = false
         player.current?.stop()
         dispatch({ type: "status", status: "listening" })
         break
@@ -222,9 +239,9 @@ export function useTutorSession() {
 
   const handleAudio = useCallback((frame: ArrayBuffer) => {
     const { turnId, pcm } = parseAudioFrame(frame)
-    if (cancelledTurns.current.has(turnId)) return
+    if (turnId < latestTurn.current || cancelledTurns.current.has(turnId)) return
     player.current?.enqueue(pcm, outputRate.current)
-    dispatch({ type: "status", status: "speaking" })
+    if (!paused.current) dispatch({ type: "status", status: "speaking" })
   }, [])
 
   const stop = useCallback(() => {
@@ -245,6 +262,9 @@ export function useTutorSession() {
   const start = useCallback(async () => {
     dispatch({ type: "error", message: null })
     dispatch({ type: "status", status: "connecting" })
+    cancelledTurns.current.clear()
+    latestTurn.current = 0
+    paused.current = false
     const ctx = new AudioContext()
     audioCtx.current = ctx
     player.current = new PcmPlayer(ctx)

@@ -42,8 +42,12 @@ as an interruption.
 4. The agent reply streams back token by token and is split into sentences.
 5. Each sentence is synthesised with `en-US-Harper:MAI-Voice-2` as 24 kHz PCM16
    and streamed to the browser, so playback starts before the full reply is ready.
-6. If the student starts speaking (or sends another turn) while the tutor is
-   replying, the gateway cancels the turn and sends `tutor.interrupted`.
+6. If the student starts speaking while the tutor is audible, the gateway sends
+   `tutor.pause` on the first partial transcript. It confirms the barge-in after
+   ~300 ms of continued speech, a 2+ word partial or a non-empty final, then cancels
+   the turn and sends `tutor.interrupted`; otherwise it sends `tutor.resume` within
+   ~800 ms. The next turn tells the agent which sentences the student actually heard,
+   so it acknowledges the interruption instead of repeating itself.
 
 The WebSocket message protocol is documented in `src/voice/session.py`.
 

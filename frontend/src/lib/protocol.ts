@@ -49,6 +49,8 @@ export type ServerMessage =
   | { type: "transcript.final"; text: string; turn_id: number }
   | { type: "tutor.text"; turn_id: number; text: string }
   | { type: "tutor.done"; turn_id: number }
+  | { type: "tutor.pause"; turn_id: number }
+  | { type: "tutor.resume"; turn_id: number }
   | { type: "tutor.interrupted"; turn_id: number }
   | { type: "canvas.upsert"; turn_id: number; item: CanvasItem }
   | { type: "canvas.feedback"; turn_id: number; item_id: string; feedback: Feedback }

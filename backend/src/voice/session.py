@@ -14,7 +14,9 @@ Server -> client
   {"type": "transcript.final", "text", "turn_id"}
   {"type": "tutor.text", "turn_id", "text"}          sentence about to be spoken
   {"type": "tutor.done", "turn_id"}
-  {"type": "tutor.interrupted", "turn_id"}           stop playback for this turn
+  {"type": "tutor.pause", "turn_id"}                 student may be talking over the tutor: hold playback
+  {"type": "tutor.resume", "turn_id"}                it was only noise: continue playback
+  {"type": "tutor.interrupted", "turn_id"}           drop all audio for this turn
   {"type": "canvas.upsert", "turn_id", "item"}       add or replace a canvas item
   {"type": "canvas.feedback", "turn_id", "item_id", "feedback"}
   {"type": "canvas.remove", "turn_id", "item_id"}
@@ -28,13 +30,22 @@ import contextlib
 import json
 import logging
 import struct
+import time
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from voice.agent_client import TutorAgent
 from voice.config import Settings
+from voice.interruptions import (
+    CONFIRM_AFTER_S,
+    CONFIRM_WORDS,
+    RESUME_AFTER_S,
+    Playback,
+    interruption_note,
+    word_count,
+)
 from voice.stt import INPUT_SAMPLE_RATE, StreamingRecognizer, SttEvent
 from voice.tts import OUTPUT_SAMPLE_RATE, Synthesizer, tts_config
 
@@ -69,6 +80,14 @@ class VoiceSession:
         self._thread_id = ""
         self._turn: asyncio.Task[None] | None = None
         self._turn_id = 0
+        self._reply = Playback()
+        # Barge-in for the current utterance: playback pauses on the first partial, then the
+        # turn is either cancelled (confirmed) or playback resumes.
+        self._barge: Literal["idle", "pending", "resumed", "confirmed"] = "idle"
+        self._barge_started = 0.0
+        self._barge_timer: asyncio.Task[None] | None = None
+        # Tells the tutor what the student heard of a reply they cut off; sent with the next turn.
+        self._interruption: str | None = None
         # Canvas responses changed since the last turn; sent with the next turn.
         self._pending_responses: dict[str, dict[str, Any]] = {}
 
@@ -105,7 +124,9 @@ class VoiceSession:
         finally:
             if consumer:
                 consumer.cancel()
-            await self._cancel_turn(notify=False)
+            if self._barge_timer:
+                self._barge_timer.cancel()
+            await self._cancel_turn()
             with contextlib.suppress(Exception):
                 await asyncio.to_thread(recognizer.stop)
 
@@ -133,21 +154,79 @@ class VoiceSession:
         while True:
             kind, text = await self._events.get()
             if kind == "partial":
-                # Barge-in: the student started talking over the tutor.
-                await self._cancel_turn(notify=True)
+                await self._on_partial(text)
                 await self._send({"type": "transcript.partial", "text": text})
             elif kind == "final":
-                await self._student_turn(text)
+                await self._on_final(text.strip())
             else:
                 await self._send({"type": "error", "message": f"Speech recognition error: {text}"})
 
-    async def _student_turn(self, text: str) -> None:
-        await self._cancel_turn(notify=True)
-        self._turn_id += 1
-        await self._send({"type": "transcript.final", "text": text, "turn_id": self._turn_id})
-        self._turn = asyncio.create_task(self._tutor_turn(self._turn_id, text))
+    async def _on_partial(self, text: str) -> None:
+        now = time.monotonic()
+        if self._barge in ("idle", "resumed"):
+            if not self._tutor_audible(now):
+                return
+            # The student may be talking over the tutor: hold playback until it is confirmed.
+            self._barge, self._barge_started = "pending", now
+            self._barge_timer = asyncio.create_task(self._resume_after(RESUME_AFTER_S))
+            await self._send({"type": "tutor.pause", "turn_id": self._turn_id})
+        if self._barge == "pending" and (
+            word_count(text) >= CONFIRM_WORDS or now - self._barge_started >= CONFIRM_AFTER_S
+        ):
+            await self._interrupt(self._barge_started)
 
-    async def _tutor_turn(self, turn_id: int, text: str) -> None:
+    async def _on_final(self, text: str) -> None:
+        if text:
+            await self._student_turn(text)
+        else:
+            await self._resume()
+        self._barge = "idle"
+
+    async def _resume_after(self, delay: float) -> None:
+        await asyncio.sleep(delay)
+        self._barge_timer = None
+        await self._resume()
+
+    async def _resume(self) -> None:
+        """Continue playback after a pause that turned out not to be speech."""
+        if self._barge != "pending":
+            return
+        if self._barge_timer:
+            self._barge_timer.cancel()
+            self._barge_timer = None
+        self._barge = "resumed"
+        self._reply.paused(self._barge_started, time.monotonic())
+        await self._send({"type": "tutor.resume", "turn_id": self._turn_id})
+
+    def _tutor_audible(self, at: float) -> bool:
+        """True while the tutor is replying or the browser is still playing its reply."""
+        return (self._turn is not None and not self._turn.done()) or self._reply.audible(at)
+
+    async def _interrupt(self, cutoff: float) -> None:
+        """Cancel the current reply, drop its audio, and note what the student heard before `cutoff`."""
+        if self._barge_timer:
+            self._barge_timer.cancel()
+            self._barge_timer = None
+        if self._barge == "pending":
+            self._barge = "confirmed"
+        reply, self._reply = self._reply, Playback()
+        await self._cancel_turn()
+        if reply.sentences:
+            self._interruption = interruption_note(*reply.split(cutoff))
+        await self._send({"type": "tutor.interrupted", "turn_id": self._turn_id})
+
+    async def _student_turn(self, text: str) -> None:
+        cutoff = self._barge_started if self._barge == "pending" else time.monotonic()
+        if self._tutor_audible(cutoff):
+            await self._interrupt(cutoff)
+        note, self._interruption = self._interruption, None
+        self._turn_id += 1
+        self._reply = Playback()
+        await self._send({"type": "transcript.final", "text": text, "turn_id": self._turn_id})
+        prompt = f"{note}\n\n{text}" if note else text
+        self._turn = asyncio.create_task(self._tutor_turn(self._turn_id, prompt, self._reply))
+
+    async def _tutor_turn(self, turn_id: int, text: str, reply: Playback) -> None:
         """Stream the reply: agent tokens, TTS and audio sending all overlap."""
         responses, self._pending_responses = self._pending_responses, {}
         loop = asyncio.get_running_loop()
@@ -156,13 +235,16 @@ class VoiceSession:
             loop.run_in_executor(None, self._reconnect, synthesizer)
         speeches: asyncio.Queue[_Speech | None] = asyncio.Queue()
         started: list[_Speech] = []
-        producer = asyncio.create_task(self._produce_reply(turn_id, text, responses, speeches, started))
+        producer = asyncio.create_task(self._produce_reply(turn_id, text, responses, speeches, started, reply))
         try:
+            index = 0
             while (speech := await speeches.get()) is not None:
                 await self._send({"type": "tutor.text", "turn_id": turn_id, "text": speech.text})
                 while (chunk := await speech.chunks.get()) is not None:
+                    reply.play(index, len(chunk) / (2 * OUTPUT_SAMPLE_RATE), time.monotonic())
                     await self._send_audio(turn_id, chunk)
                 await speech.task  # Re-raise synthesis errors.
+                index += 1
             await producer
             await self._send({"type": "tutor.done", "turn_id": turn_id})
         except Exception as exc:
@@ -181,6 +263,7 @@ class VoiceSession:
         responses: dict[str, dict[str, Any]],
         speeches: asyncio.Queue[_Speech | None],
         started: list[_Speech],
+        reply: Playback,
     ) -> None:
         try:
             async for kind, data in self._agent.stream_reply(self._thread_id, text, responses):
@@ -190,6 +273,7 @@ class VoiceSession:
                 speech = _Speech(data)
                 speech.task = asyncio.create_task(self._synthesize(speech))
                 started.append(speech)
+                reply.sentences.append(data)
                 speeches.put_nowait(speech)
         finally:
             speeches.put_nowait(None)
@@ -224,15 +308,13 @@ class VoiceSession:
         except Exception:
             logger.warning("Could not pre-connect speech synthesis", exc_info=True)
 
-    async def _cancel_turn(self, *, notify: bool) -> None:
+    async def _cancel_turn(self) -> None:
         turn = self._turn
         if turn is None or turn.done():
             return
         turn.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await turn
-        if notify:
-            await self._send({"type": "tutor.interrupted", "turn_id": self._turn_id})
 
     async def _send(self, payload: dict[str, Any]) -> None:
         async with self._send_lock:
