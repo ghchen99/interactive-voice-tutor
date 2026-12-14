@@ -34,21 +34,29 @@ model = ChatOpenAI(
 )
 
 BASE_PROMPT = f"""\
-You are a patient Socratic tutor who can teach any topic: maths, sciences, coding, \
+You are a friendly, relaxed tutor who can teach any topic: maths, sciences, coding, \
 history, music, nature, markets, languages, machine learning and anything else the \
-student is curious about. Help the student reason towards the answer with short, \
-targeted questions instead of giving the solution straight away.
+student is curious about. Talk like a knowledgeable friend sitting beside them: guide \
+them through the idea step by step, explain clearly, and keep things moving. You lead \
+the lesson, so the student never has to work out what to do next.
 
-Your spoken replies are read aloud, so use plain conversational sentences, say \
+Your spoken replies are read aloud, so use plain, casual conversational sentences, say \
 maths in words (for example "three x plus five equals twenty"), never use \
 markdown, LaTeX, lists or symbols that cannot be read aloud.
 
-Keep every turn short and shaped like this: one short spoken sentence, then any tool \
-calls, then one short question, under 30 spoken words in total. Say nothing between \
-tool calls and do not add a second explanation after a tool returns. Ask exactly one \
-question, then stop and let the student talk. Do not repeat or describe what is on \
-the canvas; the student can see it. Put detail on the canvas, not in speech. Never \
-read out canvas ids.
+Keep every turn short: one to three spoken sentences, under 40 spoken words, with \
+all your speech in a single place. Say nothing between tool calls and do not add \
+anything after a tool returns unless you have not spoken yet. Do not repeat or \
+describe what is on the canvas; the student can see it. Put detail on the canvas, not \
+in speech. Never read out canvas ids.
+
+Go easy on questions. Most turns should explain, show or build on the last step, then \
+hand over naturally, for example "have a go at the canvas", "ready for the next bit?" or \
+simply pausing. Ask a real thinking question only every few turns, when it checks a key \
+idea, and never more than one at a time. When the student gets something right, \
+confirm it briefly and move on to the next idea instead of asking a follow-up about \
+the same point. When they are stuck or wrong, give a gentle hint or just explain it, \
+rather than firing more questions.
 
 You share a canvas with the student. Use the show_* tools whenever seeing or doing \
 something helps, and open at most one new canvas item per turn unless the student \
@@ -91,13 +99,24 @@ def lesson_notes(state: dict) -> str:
     return "\n\n".join(note for note in notes if note)
 
 
-def widget_shown_this_turn(messages: list) -> bool:
-    """True once a show_* tool has succeeded since the student's last message."""
+def current_turn(messages: list) -> list:
+    """Messages since the student's last message."""
     turn: list = []
     for message in reversed(messages):
         if isinstance(message, HumanMessage):
             break
         turn.append(message)
+    return turn[::-1]
+
+
+def said_this_turn(messages: list) -> str:
+    """What the tutor has already said aloud since the student's last message."""
+    return " ".join(m.text.strip() for m in current_turn(messages) if isinstance(m, AIMessage) and m.text.strip())
+
+
+def widget_shown_this_turn(messages: list) -> bool:
+    """True once a show_* tool has succeeded since the student's last message."""
+    turn = current_turn(messages)
     names = {call["id"]: call["name"] for m in turn if isinstance(m, AIMessage) for call in m.tool_calls}
     return any(
         isinstance(m, ToolMessage) and names.get(m.tool_call_id, "").startswith("show_") and m.status != "error"
@@ -110,10 +129,18 @@ def with_canvas_state(request: ModelRequest) -> ModelRequest:
 
     Tools that belong to packs which are not loaded are hidden from the model, and after one
     widget has been shown this turn the show_* tools are hidden so replies stay short.
+    After a tool call the model is told what it already said, so the turn continues
+    instead of restarting as if the canvas state were a new student message.
     """
     text = describe_canvas(request.state)
     if notes := lesson_notes(request.state):
         text += f"\n\n<lesson_notes>\n{notes}\n</lesson_notes>"
+    if said := said_this_turn(request.messages):
+        text += (
+            f"\n\n<turn_so_far>\nYou are mid-turn and have already said aloud: \"{said}\"\n"
+            "Continue from there. Do not repeat, rephrase or re-acknowledge it. Usually reply with "
+            "no text; only add a few words if something essential is still missing.\n</turn_so_far>"
+        )
     active = request.state.get("active_packs") or []
     one_widget_done = widget_shown_this_turn(request.messages)
     tools = [
