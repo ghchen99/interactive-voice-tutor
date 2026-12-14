@@ -5,7 +5,7 @@ while opening interactive widgets on a shared canvas: explainers, timelines, con
 charts, sorting and matching tasks, quizzes, diagrams and a Python editor. Answers are checked
 automatically where possible.
 
-![Voice Tutor lesson workspace](./assets/demo.png)
+![Voice Tutor lesson workspace](./assets/demo.gif)
 
 ## Repository structure
 
